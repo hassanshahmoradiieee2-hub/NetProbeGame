@@ -8,7 +8,8 @@ import kotlin.math.abs
 data class Row(
     val test: String, val verdict: String, val detail: String,
     val loss: Double = 0.0, val min: Double = 0.0, val avg: Double = 0.0,
-    val max: Double = 0.0, val jitter: Double = 0.0, val hasStats: Boolean = false
+    val max: Double = 0.0, val jitter: Double = 0.0, val hasStats: Boolean = false,
+    val tgtIp: String = "", val tgtPort: Int = 0, val proto: String = "", val payloadHex: String = ""
 )
 
 object Tester {
@@ -44,16 +45,15 @@ object Tester {
         }
     }
 
-    private fun udp(a: InetAddress, p: Int, to: Int): Pair<Double, String> {
+    private fun udp(a: InetAddress, p: Int, to: Int, payload: ByteArray): Pair<Double, String> {
         val s = DatagramSocket()
         val t0 = System.nanoTime()
         fun ms() = (System.nanoTime() - t0) / 1e6
         return try {
             s.soTimeout = to
             s.connect(a, p)
-            val buf = ByteArray(32) { it.toByte() }
-            s.send(DatagramPacket(buf, buf.size))
-            s.receive(DatagramPacket(ByteArray(1500), 1500))
+            s.send(DatagramPacket(payload, payload.size))
+            s.receive(DatagramPacket(ByteArray(2048), 2048))
             Pair(ms(), "REPLY")
         } catch (e: PortUnreachableException) {
             Pair(ms(), "ICMP_UNREACH")
@@ -142,12 +142,12 @@ object Tester {
         return summarize("TCP ping", rtts, n, kinds, false)
     }
 
-    fun udpProbe(a: InetAddress, port: Int, n: Int, progress: (String) -> Unit): Row {
+    fun udpProbe(a: InetAddress, port: Int, n: Int, payload: ByteArray, progress: (String) -> Unit): Row {
         val rtts = ArrayList<Double>()
         val kinds = HashMap<String, Int>()
         for (i in 1..n) {
             progress("UDP probe $i/$n")
-            val (rtt, st) = udp(a, port, 1500)
+            val (rtt, st) = udp(a, port, 1500, payload)
             kinds[st] = (kinds[st] ?: 0) + 1
             if (rtt >= 0) rtts.add(rtt)
             Thread.sleep(200)
