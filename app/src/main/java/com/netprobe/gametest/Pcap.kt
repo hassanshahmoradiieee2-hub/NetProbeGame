@@ -7,7 +7,8 @@ import kotlin.math.max
 
 class Pkt(
     val t: Double, val proto: Int, val src: String, val sp: Int,
-    val dst: String, val dp: Int, val payload: ByteArray, val flags: Int, val len: Int
+    val dst: String, val dp: Int, val payload: ByteArray, val flags: Int, val len: Int,
+    val seq: Long = 0L
 )
 
 object Pcap {
@@ -72,7 +73,6 @@ object Pcap {
         while (o + 12 <= b.size) {
             val type = r.u32(o)
             if (type == 0x0A0D0D0AL) {
-                if (o + 12 > b.size) break
                 r.le = (R(b, true).u32(o + 8) == 0x1A2B3C4DL)
             }
             val tlen = r.u32(o + 4).toInt()
@@ -169,13 +169,30 @@ object Pcap {
         if (proto == 6 && e - s >= 20) {
             val doff = ((b[s + 12].toInt() and 0xF0) shr 4) * 4
             val flags = b[s + 13].toInt() and 255
+            val seq = (be16(b, s + 4).toLong() shl 16) or be16(b, s + 6).toLong()
             val ps = s + doff
-            return Pkt(t, 6, src, be16(b, s), dst, be16(b, s + 2), ByteArray(0), flags, if (ps <= e) e - ps else 0)
+            val n = if (ps <= e) e - ps else 0
+            val keep = if (n >= 6 && b[ps] == 0x16.toByte() && b[ps + 5] == 1.toByte()) minOf(n, 700) else minOf(n, 6)
+            val payload = if (ps <= e) b.copyOfRange(ps, ps + keep) else ByteArray(0)
+            return Pkt(t, 6, src, be16(b, s), dst, be16(b, s + 2), payload, flags, n, seq)
+        }
+        if (proto == 1 && e - s >= 8 + 24) {
+            val type = b[s].toInt() and 255
+            if (type != 3) return null
+            val code = b[s + 1].toInt() and 255
+            val o = s + 8
+            if ((b[o].toInt() and 0xF0) != 0x40) return null
+            val oihl = (b[o].toInt() and 15) * 4
+            if (o + oihl + 4 > e) return null
+            val oproto = b[o + 9].toInt() and 255
+            val odst = ip4(b, o + 16)
+            val odp = if (oproto == 6 || oproto == 17) be16(b, o + oihl + 2) else 0
+            return Pkt(t, 1, src, code, odst, odp, ByteArray(0), type, 0)
         }
         return null
     }
 
-    private fun isPrivate(ip: String): Boolean {
+    fun isPrivate(ip: String): Boolean {
         if (ip.contains(':')) {
             return ip.startsWith("fe80") || ip.startsWith("fc") || ip.startsWith("fd") ||
                 ip.startsWith("ff") || ip == "0:0:0:0:0:0:0:1"
@@ -189,7 +206,7 @@ object Pcap {
             (a == 169 && b == 254) || (a == 100 && b in 64..127)
     }
 
-    private class Acc(val proto: Int, val ip: String, val port: Int) {
+    class Acc(val proto: Int, val ip: String, val port: Int) {
         var sent = 0; var recv = 0; var sb = 0L; var rb = 0L
         var first = 0.0; var last = 0.0; var started = false
         var pending = 0; var lastSent = 0.0; var answered = 0
@@ -201,16 +218,21 @@ object Pcap {
 
     private fun f1(d: Double) = String.format(Locale.US, "%.1f", d)
 
-    fun analyze(all: List<Pkt>): List<Row> {
-        val pk = all.sortedBy { it.t }
+    fun findLocal(pk: List<Pkt>): String? {
         val cnt = HashMap<String, Int>()
         for (p in pk) {
+            if (p.proto == 1) continue
             cnt[p.src] = (cnt[p.src] ?: 0) + 1
             cnt[p.dst] = (cnt[p.dst] ?: 0) + 1
         }
-        val local = cnt.maxByOrNull { it.value }?.key ?: return emptyList()
+        return cnt.maxByOrNull { it.value }?.key
+    }
+
+    // pk must be sorted by time
+    fun flows(pk: List<Pkt>, local: String): List<Acc> {
         val map = LinkedHashMap<String, Acc>()
         for (p in pk) {
+            if (p.proto == 1) continue
             val out = p.src == local
             if (!out && p.dst != local) continue
             val rip = if (out) p.dst else p.src
@@ -241,11 +263,18 @@ object Pcap {
                 }
             }
         }
+        return map.values.toList()
+    }
+
+    fun analyze(all: List<Pkt>): List<Row> {
+        val pk = all.sortedBy { it.t }
+        val local = findLocal(pk) ?: return emptyList()
+        val accs = flows(pk, local)
         val rows = ArrayList<Row>()
         val dur = pk.last().t - pk.first().t
         rows.add(Row("CAPTURE", "INFO",
-            "local host $local   ${pk.size} packets   ${f1(dur)} s   ${map.size} remote endpoints (top 40 shown)"))
-        for (a in map.values.sortedByDescending { it.sent + it.recv }.take(40)) {
+            "local host $local   ${pk.size} packets   ${f1(dur)} s   ${accs.size} remote endpoints (top 40 shown)"))
+        for (a in accs.sortedByDescending { it.sent + it.recv }.take(40)) {
             val verdict = when {
                 a.proto == 6 && a.syn > 0 && a.synack == 0 -> "SYN_NO_REPLY"
                 a.sent == 0 -> "INBOUND_ONLY"
