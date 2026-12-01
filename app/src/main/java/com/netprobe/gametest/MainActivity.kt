@@ -4,9 +4,11 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Bundle
 import android.text.InputType
 import android.widget.*
+import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.text.SimpleDateFormat
 import java.util.*
@@ -18,9 +20,11 @@ class MainActivity : Activity() {
     )
 
     private val runs = ArrayList<Run>()
+    private lateinit var scroll: ScrollView
     private lateinit var etUdpIp: EditText
     private lateinit var etUdpPort: EditText
     private lateinit var etUdpN: EditText
+    private lateinit var etUdpPayload: EditText
     private lateinit var etTcpHost: EditText
     private lateinit var etTcpPort: EditText
     private lateinit var etTcpN: EditText
@@ -33,6 +37,7 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private var running = false
     private val reqExport = 2
+    private val reqImport = 3
     private val cyan = Color.parseColor("#00E5FF")
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -79,19 +84,19 @@ class MainActivity : Activity() {
         })
         val lp = { LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) } }
 
-        // Card 1: UDP test (destination IP + port)
         val c1 = card("1) UDP test")
         etUdpIp = field("Destination IP", txt = pv("udpIp"))
         etUdpPort = field("Port", InputType.TYPE_CLASS_NUMBER, pv("udpPort"))
         c1.addView(hostPortRow(etUdpIp, etUdpPort))
         etUdpN = field("Samples", InputType.TYPE_CLASS_NUMBER, pv("udpN", "20"))
         c1.addView(etUdpN)
+        etUdpPayload = field("Payload hex (optional)", txt = pv("udpPayload"))
+        c1.addView(etUdpPayload)
         c1.addView(Button(this).apply {
             text = "Run UDP test"; isAllCaps = false; setOnClickListener { runUdp() }
         })
         col.addView(c1, lp())
 
-        // Card 2: TCP ping / DNS
         val c2 = card("2) TCP ping / DNS")
         etTcpHost = field("IP or domain", txt = pv("tcpHost"))
         etTcpPort = field("Port", InputType.TYPE_CLASS_NUMBER, pv("tcpPort"))
@@ -106,7 +111,6 @@ class MainActivity : Activity() {
         })
         col.addView(c2, lp())
 
-        // Card 3: SNI / DPI
         val c3 = card("3) SNI / DPI test (TLS)")
         etSniDomain = field("Domain / SNI (e.g. example.com)", txt = pv("sniDomain"))
         c3.addView(etSniDomain)
@@ -121,44 +125,51 @@ class MainActivity : Activity() {
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(Button(this).apply {
+            text = "Import pcap"; isAllCaps = false; setOnClickListener { pickPcap() }
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(Button(this).apply {
             text = "Export CSV"; isAllCaps = false; setOnClickListener { exportCsv() }
         }, LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(Button(this).apply {
             text = "Clear"; isAllCaps = false
             setOnClickListener { runs.clear(); render() }
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        col.addView(row)
+        col.addView(row, lp())
         status = TextView(this).apply { text = "Ready"; setTextColor(Color.LTGRAY); textSize = 12f }
         col.addView(status)
         results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         col.addView(results)
 
-        setContentView(ScrollView(this).apply {
+        scroll = ScrollView(this).apply {
             setBackgroundColor(Color.parseColor("#0B1220")); addView(col)
-        })
+        }
+        setContentView(scroll)
     }
 
     private fun savePrefs() {
         fun t(e: EditText) = e.text.toString().trim()
         getSharedPreferences("np", MODE_PRIVATE).edit()
             .putString("udpIp", t(etUdpIp)).putString("udpPort", t(etUdpPort)).putString("udpN", t(etUdpN))
+            .putString("udpPayload", t(etUdpPayload))
             .putString("tcpHost", t(etTcpHost)).putString("tcpPort", t(etTcpPort)).putString("tcpN", t(etTcpN))
             .putString("sniDomain", t(etSniDomain)).putString("sniIp", t(etSniIp)).putString("sniPort", t(etSniPort))
             .apply()
     }
 
-    private fun verdictColor(v: String) = when {
-        v == "OK" -> "#00E676"
-        v == "SKIPPED" -> "#90A4AE"
-        v.startsWith("NO_RESPONSE") -> "#FFD54F"
+    private fun verdictColor(v: String) = when (v) {
+        "OK" -> "#00E676"
+        "SKIPPED", "INFO", "INBOUND_ONLY" -> "#90A4AE"
+        "NO_RESPONSE_INCONCLUSIVE", "FEW_PACKETS" -> "#FFD54F"
         else -> "#FF5252"
     }
 
     private fun render() {
         results.removeAllViews()
         for (run in runs) {
+            val head = (if (run.port == 0) run.host else "${run.host}:${run.port}") +
+                (if (run.ip.isNotEmpty()) "   (${run.ip})" else "")
             results.addView(TextView(this).apply {
-                text = "${run.time}   ${run.host}:${run.port}   (${run.ip})"
+                text = "${run.time}   $head"
                 setTextColor(cyan); setPadding(0, dp(14), 0, 0)
             })
             for (r in run.rows) {
@@ -173,10 +184,24 @@ class MainActivity : Activity() {
                             append("\njitter ${fmt(r.jitter)} ms  loss ${fmt(r.loss)}%")
                         }
                     }
+                    if (r.tgtIp.isNotEmpty()) setOnClickListener { useTarget(r) }
                 }
                 results.addView(tv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
             }
         }
+    }
+
+    private fun useTarget(r: Row) {
+        if (r.proto == "UDP") {
+            etUdpIp.setText(r.tgtIp)
+            etUdpPort.setText(r.tgtPort.toString())
+            etUdpPayload.setText(r.payloadHex)
+        } else {
+            etTcpHost.setText(r.tgtIp)
+            etTcpPort.setText(r.tgtPort.toString())
+        }
+        scroll.smoothScrollTo(0, 0)
+        toast("Loaded into the ${r.proto} test card")
     }
 
     private fun post(run: Run, r: Row) {
@@ -214,10 +239,19 @@ class MainActivity : Activity() {
             toast("Enter destination IP and port"); return
         }
         val n = (etUdpN.text.toString().toIntOrNull() ?: 20).coerceIn(1, 200)
+        val hex = etUdpPayload.text.toString().filter { it.isLetterOrDigit() }
+        val payload: ByteArray = if (hex.isEmpty()) {
+            ByteArray(32) { it.toByte() }
+        } else {
+            if (hex.length % 2 != 0 || !hex.all { it in "0123456789abcdefABCDEF" }) {
+                toast("Payload must be valid hex"); return
+            }
+            ByteArray(hex.length / 2) { hex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        }
         savePrefs()
         launch(host, port) { run ->
             val addr = resolve(run, host, false) ?: return@launch
-            post(run, Tester.udpProbe(addr, port, n) { p -> setStatus(p) })
+            post(run, Tester.udpProbe(addr, port, n, payload) { p -> setStatus(p) })
         }
     }
 
@@ -263,6 +297,53 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun pickPcap() {
+        startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"
+        }, reqImport)
+    }
+
+    private fun readCapped(uri: Uri, cap: Int): ByteArray? {
+        contentResolver.openInputStream(uri)?.use { ins ->
+            val bos = ByteArrayOutputStream()
+            val buf = ByteArray(65536)
+            var total = 0
+            while (true) {
+                val n = ins.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > cap) return null
+                bos.write(buf, 0, n)
+            }
+            return bos.toByteArray()
+        }
+        return null
+    }
+
+    private fun importPcap(uri: Uri) {
+        val name = uri.lastPathSegment?.substringAfterLast('/') ?: "capture"
+        launch(name, 0) { run ->
+            try {
+                setStatus("Reading capture...")
+                val bytes = readCapped(uri, 60 * 1024 * 1024)
+                if (bytes == null) {
+                    post(run, Row("CAPTURE", "ERROR", "cannot read the file, or it is larger than 60 MB (trim it in Wireshark)"))
+                    return@launch
+                }
+                setStatus("Analyzing capture...")
+                val pk = Pcap.parse(bytes)
+                if (pk.isEmpty()) {
+                    post(run, Row("CAPTURE", "ERROR", "no IPv4/IPv6 UDP or TCP packets found (unsupported format?)"))
+                    return@launch
+                }
+                val rows = Pcap.analyze(pk)
+                runOnUiThread { run.rows.addAll(rows); render() }
+            } catch (e: Throwable) {
+                post(run, Row("CAPTURE", "ERROR", e.message ?: e.javaClass.simpleName))
+            }
+        }
+    }
+
     private fun exportCsv() {
         if (runs.isEmpty()) { toast("No results yet"); return }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
@@ -275,7 +356,9 @@ class MainActivity : Activity() {
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         super.onActivityResult(req, res, data)
         val uri = data?.data ?: return
-        if (res != RESULT_OK || req != reqExport) return
+        if (res != RESULT_OK) return
+        if (req == reqImport) { importPcap(uri); return }
+        if (req != reqExport) return
         try {
             contentResolver.openOutputStream(uri)?.use { it.write(buildCsv().toByteArray()) }
             toast("CSV saved")
@@ -291,7 +374,7 @@ class MainActivity : Activity() {
         sb.append("time,host,port,resolved_ip,test,verdict,loss_pct,min_ms,avg_ms,max_ms,jitter_ms,detail\n")
         for (run in runs.reversed()) {
             for (r in run.rows) {
-                sb.append(listOf(run.time, q(run.host), run.port, run.ip, r.test, r.verdict,
+                sb.append(listOf(run.time, q(run.host), run.port, run.ip, q(r.test), r.verdict,
                     fmt(r.loss), fmt(r.min), fmt(r.avg), fmt(r.max), fmt(r.jitter), q(r.detail))
                     .joinToString(",")).append("\n")
             }
