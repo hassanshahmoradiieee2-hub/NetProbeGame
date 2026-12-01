@@ -157,7 +157,7 @@ class MainActivity : Activity() {
     }
 
     private fun verdictColor(v: String) = when (v) {
-        "OK" -> "#00E676"
+        "OK", "NO_PROBLEM_FOUND" -> "#00E676"
         "SKIPPED", "INFO", "INBOUND_ONLY" -> "#90A4AE"
         "NO_RESPONSE_INCONCLUSIVE", "FEW_PACKETS" -> "#FFD54F"
         else -> "#FF5252"
@@ -336,7 +336,7 @@ class MainActivity : Activity() {
                     post(run, Row("CAPTURE", "ERROR", "no IPv4/IPv6 UDP or TCP packets found (unsupported format?)"))
                     return@launch
                 }
-                val rows = Pcap.analyze(pk)
+                val rows = Diagnose.run(pk) + Pcap.analyze(pk)
                 runOnUiThread { run.rows.addAll(rows); render() }
             } catch (e: Throwable) {
                 post(run, Row("CAPTURE", "ERROR", e.message ?: e.javaClass.simpleName))
