@@ -1,15 +1,14 @@
 package com.netprobe.gametest
 
 import java.net.*
+import java.util.Locale
 import javax.net.ssl.*
 import kotlin.math.abs
 
-data class Target(val name: String, val host: String, val port: Int, val proto: String, val sni: String)
-
-data class Result(
-    val target: Target, val resolvedIp: String, val samples: Int, val ok: Int,
-    val lossPct: Double, val min: Double, val avg: Double, val max: Double, val jitter: Double,
-    val tlsSni: String, val tlsNeutral: String, val verdict: String, val failKind: String
+data class Row(
+    val test: String, val verdict: String, val detail: String,
+    val loss: Double = 0.0, val min: Double = 0.0, val avg: Double = 0.0,
+    val max: Double = 0.0, val jitter: Double = 0.0, val hasStats: Boolean = false
 )
 
 object Tester {
@@ -29,6 +28,8 @@ object Tester {
             else -> "ERR"
         }
     }
+
+    fun isIp(h: String) = h.contains(':') || Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$").matches(h)
 
     private fun tcp(a: InetAddress, p: Int, to: Int): Pair<Double, String> {
         val s = Socket()
@@ -88,23 +89,7 @@ object Tester {
         }
     }
 
-    private fun isIp(h: String) = h.contains(':') || Regex("^\\d+\\.\\d+\\.\\d+\\.\\d+$").matches(h)
-
-    fun run(t: Target, n: Int, progress: (String) -> Unit): Result {
-        val addr = try {
-            InetAddress.getByName(t.host)
-        } catch (e: Exception) {
-            return Result(t, "", 0, 0, 100.0, 0.0, 0.0, 0.0, 0.0, "-", "-", "DNS_FAIL", "DNS")
-        }
-        val rtts = ArrayList<Double>()
-        val kinds = HashMap<String, Int>()
-        for (i in 1..n) {
-            progress("${t.name}: $i/$n")
-            val (rtt, st) = if (t.proto == "UDP") udp(addr, t.port, 1500) else tcp(addr, t.port, 3000)
-            kinds[st] = (kinds[st] ?: 0) + 1
-            if (rtt >= 0) rtts.add(rtt)
-            Thread.sleep(200)
-        }
+    private fun summarize(test: String, rtts: List<Double>, n: Int, kinds: Map<String, Int>, isUdp: Boolean): Row {
         val ok = rtts.size
         val loss = (n - ok) * 100.0 / n
         val avg = if (ok > 0) rtts.average() else 0.0
@@ -112,30 +97,77 @@ object Tester {
         if (ok > 1) jit = (1 until ok).map { abs(rtts[it] - rtts[it - 1]) }.average()
         val fail = kinds.filterKeys { it != "OK" && it != "REPLY" && it != "ICMP_UNREACH" }
             .maxByOrNull { it.value }?.key ?: "-"
-
-        var tlsSni = "-"
-        var tlsNeutral = "-"
-        if (t.proto == "TLS") {
-            progress("${t.name}: TLS/SNI test")
-            val sni = t.sni.ifBlank { t.host }
-            tlsSni = if (isIp(sni)) "N/A" else tls(addr, t.port, sni, 4000)
-            tlsNeutral = tls(addr, t.port, "www.example.com", 4000)
-        }
-        val bad = setOf("TIMEOUT", "RESET")
         val verdict = when {
-            t.proto == "UDP" && ok == 0 -> "UDP_NO_RESPONSE_INCONCLUSIVE"
+            isUdp && ok == 0 -> "NO_RESPONSE_INCONCLUSIVE"
             ok == 0 -> when (fail) {
                 "RESET" -> "RESET_DPI_SUSPECT"
                 "TIMEOUT" -> "BLOCKED_OR_DROPPED"
                 "REFUSED" -> "PORT_CLOSED"
                 else -> "UNREACHABLE"
             }
-            t.proto == "TLS" && tlsSni in bad && tlsNeutral !in bad -> "SNI_FILTERING"
             loss >= 5 -> "PACKET_LOSS"
             jit > maxOf(30.0, avg * 0.5) -> "UNSTABLE_PING"
             else -> "OK"
         }
-        return Result(t, addr.hostAddress ?: "", n, ok, loss,
-            rtts.minOrNull() ?: 0.0, avg, rtts.maxOrNull() ?: 0.0, jit, tlsSni, tlsNeutral, verdict, fail)
+        val detail = "answered $ok/$n   " + kinds.entries.joinToString(" ") { "${it.key}=${it.value}" }
+        return Row(test, verdict, detail, loss, rtts.minOrNull() ?: 0.0, avg, rtts.maxOrNull() ?: 0.0, jit, true)
+    }
+
+    fun dns(host: String): Pair<Row, InetAddress?> {
+        if (isIp(host)) {
+            return Pair(Row("DNS", "SKIPPED", "host is already an IP address"), InetAddress.getByName(host))
+        }
+        val t0 = System.nanoTime()
+        return try {
+            val all = InetAddress.getAllByName(host)
+            val ms = (System.nanoTime() - t0) / 1e6
+            val ips = all.joinToString(", ") { it.hostAddress ?: "" }
+            val pick = all.firstOrNull { it is Inet4Address } ?: all[0]
+            Pair(Row("DNS", "OK", String.format(Locale.US, "%.1f ms -> %s", ms, ips)), pick)
+        } catch (e: Exception) {
+            Pair(Row("DNS", "DNS_FAIL", "cannot resolve $host"), null)
+        }
+    }
+
+    fun tcpPing(a: InetAddress, port: Int, n: Int, progress: (String) -> Unit): Row {
+        val rtts = ArrayList<Double>()
+        val kinds = HashMap<String, Int>()
+        for (i in 1..n) {
+            progress("TCP ping $i/$n")
+            val (rtt, st) = tcp(a, port, 3000)
+            kinds[st] = (kinds[st] ?: 0) + 1
+            if (rtt >= 0) rtts.add(rtt)
+            Thread.sleep(200)
+        }
+        return summarize("TCP ping", rtts, n, kinds, false)
+    }
+
+    fun udpProbe(a: InetAddress, port: Int, n: Int, progress: (String) -> Unit): Row {
+        val rtts = ArrayList<Double>()
+        val kinds = HashMap<String, Int>()
+        for (i in 1..n) {
+            progress("UDP probe $i/$n")
+            val (rtt, st) = udp(a, port, 1500)
+            kinds[st] = (kinds[st] ?: 0) + 1
+            if (rtt >= 0) rtts.add(rtt)
+            Thread.sleep(200)
+        }
+        return summarize("UDP probe", rtts, n, kinds, true)
+    }
+
+    fun tlsCheck(a: InetAddress, port: Int, host: String, sniIn: String, progress: (String) -> Unit): Row {
+        progress("TLS / SNI check")
+        val sni = sniIn.ifBlank { host }
+        if (isIp(sni)) return Row("TLS/SNI", "SKIPPED", "enter a domain as host or SNI to run this test")
+        val real = tls(a, port, sni, 4000)
+        val neutral = tls(a, port, "www.example.com", 4000)
+        val bad = setOf("TIMEOUT", "RESET")
+        val verdict = when {
+            real == "OK" -> "OK"
+            real in bad && neutral !in bad -> "SNI_FILTERING"
+            real in bad && neutral in bad -> "BLOCKED_OR_RESET_ALL"
+            else -> "HANDSHAKE_$real"
+        }
+        return Row("TLS/SNI", verdict, "sni=$sni: $real   neutral sni: $neutral")
     }
 }
