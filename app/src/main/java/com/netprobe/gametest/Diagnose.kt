@@ -5,8 +5,8 @@ import kotlin.math.abs
 
 object Diagnose {
     private class F(
-        val sev: Int, val code: String, val key: String, var t: Double,
-        var n: Int, val text: String, val where: String
+        val sev: Int, val code: String, val key: String, var t: Double, var n: Int,
+        val text: String, val where: String, val fa: String, val faWhere: String
     )
 
     private class Q(val t: Double, val name: String, var answered: Boolean = false)
@@ -93,6 +93,26 @@ object Diagnose {
         else -> if (f.code.startsWith("DNS_")) "DNS problem for ${f.key}: ${f.code.removePrefix("DNS_")}." else "See details."
     }
 
+    private fun causeFa(f: F): String = when (f.code) {
+        "DNS_BLOCK_PAGE" -> "فیلترینگ در سطح DNS: resolver برای ${f.key} آدرس صفحه‌ی مسدودسازی برگرداند."
+        "DNS_NO_RESPONSE" -> "DNS resolver برای ${f.key} جواب نمی‌دهد؛ برنامه اصلاً سرور را پیدا نمی‌کند."
+        "TLS_RESET_INJECTED", "TLS_FIN_INJECTED" ->
+            "ارتباط با ${f.key} توسط یک دستگاه فیلترینگ روی مسیر قطع می‌شود: درست بعد از ClientHello یک RST یا FIN جعلی می‌رسد (فیلترینگ DPI بر پایه‌ی SNI)."
+        "TLS_CLIENTHELLO_BLACKHOLED" ->
+            "هندشیک TLS به ${f.key} بعد از ClientHello بی‌جواب می‌ماند (drop توسط DPI یا از دست رفتن شدید بسته)."
+        "SERVER_CLOSED_AFTER_CLIENTHELLO", "TLS_RESET_BY_SERVER", "TLS_ALERT" ->
+            "${f.key} خودش هندشیک را رد می‌کند. زمان‌بندی نشان می‌دهد کار طرف مقابل است؛ یعنی مشکل سمت سرور است، نه فیلترینگ شبکه."
+        "TCP_SYN_NO_REPLY" -> "${f.key} به SYN جواب نمی‌دهد: IP یا پورت مسدود است یا بسته‌ها روی مسیر گم می‌شوند."
+        "TCP_REFUSED_OR_RST" -> "${f.key} به SYN با RST جواب می‌دهد: پورت آن‌جا بسته است یا یک فیلتر RST جعلی فرستاده."
+        "ICMP_ADMIN_PROHIBITED" -> "یک روتر یا فایروال به‌صراحت ترافیک به ${f.key} را رد می‌کند."
+        "ICMP_UNREACHABLE" -> "شبکه اعلام می‌کند ${f.key} در دسترس نیست (مسیریابی یا فیلتر بالادستی)."
+        "TCP_RETRANSMISSIONS" -> "از دست رفتن بسته در مسیر تا ${f.key}: بازارسال‌های TCP زیاد است."
+        "UDP_REPLIES_STOPPED" -> "${f.key} وسط نشست UDP دیگر جواب نمی‌دهد."
+        "UDP_NO_REPLY" -> "از ${f.key} هیچ چیزی روی UDP برنمی‌گردد."
+        "UDP_STALLS" -> "در جریان UDP به ${f.key} وقفه‌های طولانی بی‌پاسخ هست: تأخیر یا از دست رفتن بسته."
+        else -> if (f.code.startsWith("DNS_")) "مشکل DNS برای ${f.key}: ${f.code.removePrefix("DNS_")}." else "جزئیات را ببینید."
+    }
+
     private fun advice(code: String): String = when (code) {
         "TLS_RESET_INJECTED", "TLS_FIN_INJECTED" ->
             "Run the SNI test card for this domain (real SNI vs neutral SNI) and from another ISP link. If only the real SNI is reset, it is SNI filtering."
@@ -109,6 +129,22 @@ object Diagnose {
         else -> if (code.startsWith("DNS_")) "Query the same name through other resolvers and compare the answers." else ""
     }
 
+    private fun adviceFa(code: String): String = when (code) {
+        "TLS_RESET_INJECTED", "TLS_FIN_INJECTED" ->
+            "تست SNI را برای همین دامنه (SNI واقعی در مقابل SNI خنثی) و از یک لینک ISP دیگر اجرا کنید. اگر فقط با SNI واقعی قطع شد، فیلترینگ SNI است."
+        "TLS_CLIENTHELLO_BLACKHOLED" ->
+            "تست SNI را برای همین دامنه اجرا کنید، سپس MTR یا traceroute به IP بگیرید تا ببینید بسته‌ها کجا گم می‌شوند."
+        "SERVER_CLOSED_AFTER_CLIENTHELLO", "TLS_RESET_BY_SERVER", "TLS_ALERT" ->
+            "سمت سرور یا برنامه را بررسی کنید (گواهی کلاینت، پروتکل، ACL). همان مقصد را از شبکه‌ی دیگری تست کنید تا تأیید شود."
+        "TCP_SYN_NO_REPLY", "TCP_REFUSED_OR_RST" ->
+            "به IP مقصد traceroute یا MTR بگیرید و پورت یا لینک ISP دیگری را امتحان کنید تا معلوم شود کجا قطع می‌شود."
+        "TCP_RETRANSMISSIONS" -> "به IP مقصد MTR بگیرید تا hop پرتلفات پیدا شود."
+        "ICMP_ADMIN_PROHIBITED", "ICMP_UNREACHABLE" -> "ACL، فایروال و مسیریابی دستگاهی که ICMP فرستاده را بررسی کنید."
+        "UDP_REPLIES_STOPPED", "UDP_NO_REPLY", "UDP_STALLS" ->
+            "ضبط را تکرار و مقایسه کنید؛ تست UDP را با payload ضبط‌شده اجرا کنید؛ دنبال throttle یا انقضای NAT برای UDP باشید."
+        else -> if (code.startsWith("DNS_")) "همین نام را از resolverهای دیگر هم بپرسید و پاسخ‌ها را مقایسه کنید." else ""
+    }
+
     fun run(all: List<Pkt>): List<Row> {
         val pk = all.sortedBy { it.t }
         val local = Pcap.findLocal(pk) ?: return emptyList()
@@ -117,12 +153,13 @@ object Diagnose {
         val found = LinkedHashMap<String, F>()
         val ipName = HashMap<String, String>()
 
-        fun add(sev: Int, code: String, key: String, t: Double, text: String, where: String = "") {
+        fun add(sev: Int, code: String, key: String, t: Double, text: String, where: String, fa: String, faWhere: String) {
             val k = "$code|$key"
             val f = found[k]
-            if (f == null) found[k] = F(sev, code, key, t, 1, text, where) else f.n++
+            if (f == null) found[k] = F(sev, code, key, t, 1, text, where, fa, faWhere) else f.n++
         }
         fun rel(t: Double) = f1(t - t0) + " s"
+        fun relFa(t: Double) = f1(t - t0) + " ثانیه"
 
         val ttls = HashSet<Int>()
         for (p in pk) if ((p.proto == 6 || p.proto == 17) && p.dst == local && p.ttl > 0) ttls.add(p.ttl)
@@ -151,8 +188,10 @@ object Diagnose {
                         else -> "RCODE$rcode"
                     }
                     val note = if (rcode == 3) "the name does not exist for this resolver (may be genuine, or filtering)" else "the resolver failed the lookup"
+                    val noteFa = if (rcode == 3) "این نام برای resolver شما وجود ندارد (ممکن است واقعاً وجود نداشته باشد یا فیلتر شده باشد)" else "resolver جستجو را ناموفق اعلام کرد"
                     add(if (rcode == 3) 1 else 2, "DNS_$rn", name, p.t,
-                        "DNS lookup for $name returned $rn: $note.", "your DNS resolver")
+                        "DNS lookup for $name returned $rn: $note.", "your DNS resolver",
+                        "پاسخ DNS برای ${name} برابر ${rn} بود: ${noteFa}.", "DNS resolver شما")
                     continue
                 }
                 val qn = readName(pl, 12) ?: continue
@@ -172,11 +211,15 @@ object Diagnose {
                         if (ip.startsWith("10.10.34.")) {
                             add(3, "DNS_BLOCK_PAGE", name, p.t,
                                 "$name resolved to $ip, the known filtering block-page range.",
-                                "your DNS resolver, or a filter that rewrites DNS answers")
+                                "your DNS resolver, or a filter that rewrites DNS answers",
+                                "دامنه‌ی ${name} به ${ip} ترجمه شد که بازه‌ی شناخته‌شده‌ی صفحه‌ی مسدودسازی (فیلترینگ) است.",
+                                "DNS resolver شما، یا دستگاهی که پاسخ DNS را دستکاری می‌کند")
                         } else if (Pcap.isPrivate(ip)) {
                             add(3, "DNS_PRIVATE_ANSWER", name, p.t,
                                 "$name resolved to private/reserved address $ip.",
-                                "your DNS resolver (interference) or a genuine local name")
+                                "your DNS resolver (interference) or a genuine local name",
+                                "دامنه‌ی ${name} به آدرس خصوصی یا رزروشده‌ی ${ip} ترجمه شد.",
+                                "DNS resolver شما (دستکاری) یا یک نام محلی واقعی")
                         }
                     }
                     pos = rd + rdlen
@@ -187,7 +230,9 @@ object Diagnose {
             if (qs.none { it.answered } && tEnd - qs.last().t > 5.0) {
                 add(3, "DNS_NO_RESPONSE", name, qs.first().t,
                     "DNS lookup for $name was sent ${qs.size} time(s) and never answered.",
-                    "between you and your DNS resolver")
+                    "between you and your DNS resolver",
+                    "درخواست DNS برای ${name} تعداد ${qs.size} بار فرستاده شد و هرگز جواب نگرفت.",
+                    "بین شما و DNS resolver")
             }
         }
 
@@ -242,12 +287,17 @@ object Diagnose {
 
             if (c.syn > 0 && c.synack == 0) {
                 if (c.rstIn > 0) {
-                    add(3, "TCP_REFUSED_OR_RST", key, c.first, "SYN to $key got an RST instead of SYN-ACK.",
-                        "the far end, or a device that forges the RST")
+                    add(3, "TCP_REFUSED_OR_RST", key, c.first,
+                        "SYN to $key got an RST instead of SYN-ACK.",
+                        "the far end, or a device that forges the RST",
+                        "در پاسخ به SYN برای ${key} به‌جای SYN-ACK پیام RST آمد.",
+                        "سرور مقصد یا دستگاهی که RST جعلی می‌فرستد")
                 } else {
                     add(3, "TCP_SYN_NO_REPLY", key, c.first,
                         "SYN to $key (${c.ip}) was sent ${c.syn} time(s) and never got a SYN-ACK.",
-                        "unknown hop: packets vanish somewhere between you and ${c.ip}")
+                        "unknown hop: packets vanish somewhere between you and ${c.ip}",
+                        "SYN به ${key} (${c.ip}) تعداد ${c.syn} بار فرستاده شد و هرگز SYN-ACK برنگشت.",
+                        "نقطه‌ی نامشخص: بسته‌ها جایی بین شما و ${c.ip} گم می‌شوند")
                 }
             }
 
@@ -259,41 +309,70 @@ object Diagnose {
                     val ttlOff = ttlUseful && c.synackTtl > 0 && abs(c.rstTtl - c.synackTtl) >= 2
                     if (fast || ttlOff) {
                         val ev = StringBuilder("The RST arrived ${ms(d)} ms after the ClientHello (SNI=$sn)")
-                        if (rtt > 0) ev.append(", but the real round trip to the server is ${ms(rtt)} ms, so the server cannot have sent it")
-                        if (ttlOff) ev.append("; its TTL ${c.rstTtl} differs from the server's SYN-ACK TTL ${c.synackTtl}")
+                        val evFa = StringBuilder("اتصال TCP برقرار شد و ClientHello (با SNI=${sn}) فرستاده شد، ولی قبل از هر ServerHello یک RST جعلی اتصال را قطع کرد. RST فقط ${ms(d)} میلی‌ثانیه بعد از ClientHello رسید")
+                        if (rtt > 0) {
+                            ev.append(", but the real round trip to the server is ${ms(rtt)} ms, so the server cannot have sent it")
+                            evFa.append("، در حالی که زمان رفت‌وبرگشت واقعی تا سرور ${ms(rtt)} میلی‌ثانیه است؛ پس خود سرور نمی‌تواند آن را فرستاده باشد")
+                        }
+                        if (ttlOff) {
+                            ev.append("; its TTL ${c.rstTtl} differs from the server's SYN-ACK TTL ${c.synackTtl}")
+                            evFa.append("؛ TTL آن (${c.rstTtl}) با TTL پیام SYN-ACK سرور (${c.synackTtl}) فرق دارد")
+                        }
                         ev.append(".")
-                        val where = if (fast) {
+                        evFa.append(".")
+                        val where: String
+                        val whereFa: String
+                        if (fast) {
                             val pct = (d / rtt * 100).toInt().coerceIn(1, 100)
-                            "a filtering device on the path, about $pct% of the way from you to the server (roughly ${ms(d / 2)} ms away one way)"
-                        } else "a filtering device on the path (TTL mismatch)"
-                        add(3, "TLS_RESET_INJECTED", key, c.chT, ev.toString(), where)
+                            where = "a filtering device on the path, about $pct% of the way from you to the server (roughly ${ms(d / 2)} ms away one way)"
+                            whereFa = "یک دستگاه فیلترینگ روی مسیر، تقریباً ${pct}٪ از مسیر شما تا سرور (حدود ${ms(d / 2)} میلی‌ثانیه از شما فاصله)"
+                        } else {
+                            where = "a filtering device on the path (TTL mismatch)"
+                            whereFa = "یک دستگاه فیلترینگ روی مسیر (اختلاف TTL)"
+                        }
+                        add(3, "TLS_RESET_INJECTED", key, c.chT, ev.toString(), where, evFa.toString(), whereFa)
                     } else {
                         add(2, "TLS_RESET_BY_SERVER", key, c.chT,
                             "RST ${ms(d)} ms after the ClientHello (SNI=$sn), about the server's real round trip" +
                                 (if (rtt > 0) " (${ms(rtt)} ms)" else "") + ".",
-                            "the far end (server side)")
+                            "the far end (server side)",
+                            "RST بعد از ${ms(d)} میلی‌ثانیه از ClientHello (SNI=${sn}) رسید که با زمان رفت‌وبرگشت واقعی سرور سازگار است" +
+                                (if (rtt > 0) " (${ms(rtt)} میلی‌ثانیه)" else "") + ".",
+                            "سمت سرور (مقصد)")
                     }
                 } else if (c.finT >= 0) {
                     val d = c.finT - c.chT
                     val fast = rtt > 0 && d < rtt * 0.7
                     if (fast) {
+                        val pct = (d / rtt * 100).toInt().coerceIn(1, 100)
                         add(3, "TLS_FIN_INJECTED", key, c.chT,
                             "A FIN arrived ${ms(d)} ms after the ClientHello (SNI=$sn), faster than the real round trip (${ms(rtt)} ms).",
-                            "a filtering device on the path, about ${(d / rtt * 100).toInt().coerceIn(1, 100)}% of the way to the server")
+                            "a filtering device on the path, about $pct% of the way to the server",
+                            "یک FIN بعد از ${ms(d)} میلی‌ثانیه از ClientHello (SNI=${sn}) رسید، سریع‌تر از زمان رفت‌وبرگشت واقعی (${ms(rtt)} میلی‌ثانیه).",
+                            "یک دستگاه فیلترینگ روی مسیر، تقریباً ${pct}٪ از مسیر تا سرور")
                     } else {
                         add(2, "SERVER_CLOSED_AFTER_CLIENTHELLO", key, c.chT,
                             "The far end closed the connection (FIN) ${ms(d)} ms after the ClientHello (SNI=$sn)" +
                                 (if (rtt > 0) ", about one full round trip (${ms(rtt)} ms)" else "") +
                                 ", with no ServerHello. Timing matches a real server answering.",
-                            "the far end (server side)")
+                            "the far end (server side)",
+                            "طرف مقابل ${ms(d)} میلی‌ثانیه بعد از ClientHello (SNI=${sn}) اتصال را با FIN بست" +
+                                (if (rtt > 0) "، تقریباً یک رفت‌وبرگشت کامل (${ms(rtt)} میلی‌ثانیه)" else "") +
+                                " و هیچ ServerHello نداد. زمان‌بندی با پاسخ یک سرور واقعی می‌خواند.",
+                            "سمت سرور (مقصد)")
                     }
                 } else if (c.alertIn) {
-                    add(2, "TLS_ALERT", key, c.chT, "The server answered the ClientHello (SNI=$sn) with a TLS alert.",
-                        "the far end (server side)")
+                    add(2, "TLS_ALERT", key, c.chT,
+                        "The server answered the ClientHello (SNI=$sn) with a TLS alert.",
+                        "the far end (server side)",
+                        "سرور به ClientHello (SNI=${sn}) با یک TLS Alert جواب داد.",
+                        "سمت سرور (مقصد)")
                 } else if (c.rxData == 0) {
                     add(3, "TLS_CLIENTHELLO_BLACKHOLED", key, c.chT,
                         "The ClientHello (SNI=$sn) got no handshake reply, no RST and no FIN.",
-                        "unknown hop: packets vanish somewhere on the path (DPI drop or loss)")
+                        "unknown hop: packets vanish somewhere on the path (DPI drop or loss)",
+                        "ClientHello (SNI=${sn}) هیچ پاسخی نگرفت؛ نه RST، نه FIN و نه ServerHello.",
+                        "نقطه‌ی نامشخص: بسته‌ها جایی روی مسیر گم می‌شوند (drop توسط DPI یا از دست رفتن بسته)")
                 }
             }
             val agg = retrAgg.getOrPut(key) { IntArray(2) }
@@ -302,9 +381,12 @@ object Diagnose {
         }
         for ((k, v) in retrAgg) {
             if (v[0] >= 20 && v[1] * 100.0 / v[0] >= 5.0) {
+                val pct = f1(v[1] * 100.0 / v[0])
                 add(2, "TCP_RETRANSMISSIONS", k, t0,
-                    "${v[1]} of ${v[0]} data packets to $k were retransmissions (${f1(v[1] * 100.0 / v[0])}%).",
-                    "somewhere on the path to $k")
+                    "${v[1]} of ${v[0]} data packets to $k were retransmissions (${pct}%).",
+                    "somewhere on the path to $k",
+                    "${v[1]} از ${v[0]} بسته‌ی داده به ${k} دوباره ارسال شد (${pct}٪).",
+                    "جایی روی مسیر تا ${k}")
             }
         }
 
@@ -316,9 +398,12 @@ object Diagnose {
             when (p.sp) {
                 9, 10, 13 -> add(3, "ICMP_ADMIN_PROHIBITED", nm, p.t,
                     "The router ${p.src} says traffic to $nm is administratively prohibited (code ${p.sp}).",
-                    "the router ${p.src} itself")
+                    "the router ${p.src} itself",
+                    "روتر ${p.src} اعلام کرد ترافیک به ${nm} «ممنوع شده» است (کد ${p.sp}).",
+                    "خود روتر ${p.src}")
                 0, 1 -> add(2, "ICMP_UNREACHABLE", nm, p.t,
-                    "${p.src} reports $nm as unreachable (code ${p.sp}).", "the router ${p.src}")
+                    "${p.src} reports $nm as unreachable (code ${p.sp}).", "the router ${p.src}",
+                    "${p.src} اعلام کرد ${nm} در دسترس نیست (کد ${p.sp}).", "روتر ${p.src}")
             }
         }
 
@@ -328,16 +413,23 @@ object Diagnose {
             val key = "${a.ip}:${a.port}"
             val nm = ipName[a.ip]?.let { "$it ($key)" } ?: key
             if (a.recv == 0) {
-                add(2, "UDP_NO_REPLY", key, a.first, "$nm: ${a.sent} UDP packets sent, nothing came back.",
-                    "the path to ${a.ip}, or the server ignores this traffic")
+                add(2, "UDP_NO_REPLY", key, a.first,
+                    "$nm: ${a.sent} UDP packets sent, nothing came back.",
+                    "the path to ${a.ip}, or the server ignores this traffic",
+                    "${nm}: تعداد ${a.sent} بسته‌ی UDP فرستاده شد و هیچ جوابی نیامد.",
+                    "مسیر تا ${a.ip}، یا سرور به این ترافیک جواب نمی‌دهد")
             } else if (a.lastSent - a.lastRecv > 5.0) {
                 add(3, "UDP_REPLIES_STOPPED", key, a.lastRecv,
                     "$nm: replies stopped at ${rel(a.lastRecv)} while the client kept sending until ${rel(a.lastSent)}.",
-                    "the path to ${a.ip}, or the server dropped the session")
+                    "the path to ${a.ip}, or the server dropped the session",
+                    "${nm}: پاسخ‌ها در ${relFa(a.lastRecv)} متوقف شد، در حالی که کلاینت تا ${relFa(a.lastSent)} به ارسال ادامه داد.",
+                    "مسیر تا ${a.ip}، یا سرور نشست را قطع کرد")
             } else if (a.stalls > 0 && a.recv >= 10) {
                 add(2, "UDP_STALLS", key, a.first,
                     "$nm: ${a.stalls} silent gap(s) longer than ${f1(a.stallTh)} s (largest ${f1(a.maxGap)} s).",
-                    "the path to ${a.ip}: packets delayed or lost")
+                    "the path to ${a.ip}: packets delayed or lost",
+                    "${nm}: تعداد ${a.stalls} وقفه‌ی بی‌پاسخ طولانی‌تر از ${f1(a.stallTh)} ثانیه (بزرگ‌ترین ${f1(a.maxGap)} ثانیه).",
+                    "مسیر تا ${a.ip}: تأخیر یا از دست رفتن بسته")
             }
         }
 
@@ -346,33 +438,47 @@ object Diagnose {
         val rows = ArrayList<Row>()
         val top = sorted.firstOrNull()
         val problems = sorted.count { it.sev >= 2 }
+        val minor = sorted.size - problems
         if (top == null) {
             rows.add(Row("VERDICT", "ALL_OK",
-                "No failure pattern found in DNS, TCP, TLS, ICMP or UDP. If the app still fails, the cause may be server-side, or the capture started after the failure."))
+                "No failure pattern found in DNS, TCP, TLS, ICMP or UDP. If the app still fails, the cause may be server-side, or the capture started after the failure.",
+                detailFa = "هیچ الگوی خرابی در DNS، TCP، TLS، ICMP یا UDP پیدا نشد. اگر برنامه هنوز مشکل دارد، علت می‌تواند سمت سرور باشد یا ضبط بعد از شروع خرابی آغاز شده باشد."))
         } else {
             rows.add(Row("VERDICT", if (top.sev >= 2) top.code else "MINOR_ISSUES_ONLY",
-                "$problems problem(s), ${sorted.size - problems} minor note(s).\nMain issue: ${cause(top)}" +
+                "$problems problem(s), $minor minor note(s).\nMain issue: ${cause(top)}" +
                     (if (top.where.isNotEmpty()) "\nWhere: ${top.where}" else "") +
-                    "\n(an evidence-based guess, not proof)"))
+                    "\n(an evidence-based guess, not proof)",
+                detailFa = "${problems} مشکل، ${minor} نکته‌ی جزئی.\nمشکل اصلی: ${causeFa(top)}" +
+                    (if (top.faWhere.isNotEmpty()) "\nمحل مشکل: ${top.faWhere}" else "") +
+                    "\n(حدس مبتنی بر شواهد، نه اثبات)"))
         }
         if (!ttlUseful) {
             rows.add(Row("NOTE", "INFO",
-                "All inbound packets share one TTL, so the capture was taken inside the phone (e.g. PCAPdroid). Timing evidence is valid, but hop distance from TTL is not available; capture with Wireshark on a PC/router for that."))
+                "All inbound packets share one TTL, so the capture was taken inside the phone (e.g. PCAPdroid). Timing evidence is valid, but hop distance from TTL is not available; capture with Wireshark on a PC/router for that.",
+                detailFa = "همه‌ی بسته‌های ورودی TTL یکسان دارند؛ یعنی ضبط داخل خود گوشی (مثلاً PCAPdroid) انجام شده. شواهد زمان‌بندی معتبر است ولی فاصله بر حسب hop از روی TTL ممکن نیست؛ برای آن با Wireshark روی PC یا روتر ضبط کنید."))
         }
         for ((i, f) in sorted.take(12).withIndex()) {
             val adv = advice(f.code)
-            val att = attempts[f.key]?.let { "seen ${f.n}x in $it connection attempts" } ?: "seen ${f.n}x"
+            val advFa = adviceFa(f.code)
+            val att = attempts[f.key]
+            val attEn = if (att != null) "seen ${f.n}x in $att connection attempts" else "seen ${f.n}x"
+            val attFa = if (att != null) "${f.n} بار دیده شد (از ${att} تلاش اتصال)" else "${f.n} بار دیده شد"
             rows.add(Row("${i + 1}. ${f.key}", f.code,
                 f.text +
                     (if (f.where.isNotEmpty()) "\nWhere: ${f.where}" else "") +
                     (if (adv.isNotEmpty()) "\nCheck: $adv" else "") +
-                    "\nfirst at ${rel(f.t)}   $att"))
+                    "\nfirst at ${rel(f.t)}   $attEn",
+                detailFa = f.fa +
+                    (if (f.faWhere.isNotEmpty()) "\nمحل مشکل: ${f.faWhere}" else "") +
+                    (if (advFa.isNotEmpty()) "\nبررسی: ${advFa}" else "") +
+                    "\nاولین بار در ${relFa(f.t)}؛ ${attFa}"))
         }
         if (working.isNotEmpty()) {
+            val list = working.entries.sortedByDescending { it.value }.take(12)
+                .joinToString(", ") { "${it.key} x${it.value}" }
             rows.add(Row("WORKING", "WORKING",
-                "TLS handshakes that completed: " +
-                    working.entries.sortedByDescending { it.value }.take(12)
-                        .joinToString(", ") { "${it.key} x${it.value}" }))
+                "TLS handshakes that completed: $list",
+                detailFa = "هندشیک‌های TLS که کامل شدند: $list"))
         }
         return rows
     }
