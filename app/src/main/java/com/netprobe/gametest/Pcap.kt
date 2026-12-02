@@ -280,14 +280,15 @@ object Pcap {
         return map.values.toList()
     }
 
-    fun analyze(all: List<Pkt>): List<Row> {
+        fun analyze(all: List<Pkt>): List<Row> {
         val pk = all.sortedBy { it.t }
         val local = findLocal(pk) ?: return emptyList()
         val accs = flows(pk, local)
         val rows = ArrayList<Row>()
         val dur = pk.last().t - pk.first().t
         rows.add(Row("CAPTURE", "INFO",
-            "local host $local   ${pk.size} packets   ${f1(dur)} s   ${accs.size} remote endpoints (top 40 shown below)"))
+            "local host $local   ${pk.size} packets   ${f1(dur)} s   ${accs.size} remote endpoints (top 40 shown below)",
+            detailFa = "میزبان محلی ${local}، تعداد ${pk.size} بسته، مدت ${f1(dur)} ثانیه، ${accs.size} مقصد راه دور (۴۰ مورد پرترافیک در ادامه)."))
         for (a in accs.sortedByDescending { it.sent + it.recv }.take(40)) {
             val verdict = when {
                 a.proto == 6 && a.syn > 0 && a.synack == 0 -> "SYN_NO_REPLY"
@@ -308,11 +309,15 @@ object Pcap {
                 "\nno-reply ${f1(noReply)}%  stalls ${a.stalls} (gap > ${f1(a.stallTh)} s)  max gap ${f1(a.maxGap)} s"
             if (a.proto == 6) detail += "\nsyn ${a.syn}  synack ${a.synack}  rst ${a.rst}"
             detail += "\n(avg = median RTT estimate; loss = no-reply rate)  Tap to load into $name test card"
+            var fa = "${Fa.verdict(verdict)}\n" +
+                "ارسال ${a.sent} بسته (${a.sb} بایت)، دریافت ${a.recv} بسته (${a.rb} بایت)، مدت ${f1(a.last - a.first)} ثانیه\n" +
+                "نرخ بی‌پاسخی ${f1(noReply)}٪، وقفه‌ها ${a.stalls} (بیش از ${f1(a.stallTh)} ثانیه)، بیشترین فاصله ${f1(a.maxGap)} ثانیه"
+            if (a.proto == 6) fa += "\nتعداد SYN ${a.syn}، SYN-ACK ${a.synack}، RST ${a.rst}"
+            fa += "\n(میانگین = میانه‌ی RTT تخمینی؛ loss = نرخ بی‌پاسخی) برای بارگذاری در کارت تست ${name} لمس کنید."
             val hex = a.payload?.joinToString("") { "%02x".format(it.toInt() and 255) } ?: ""
             rows.add(Row("$name ${a.ip}:${a.port}", verdict, detail, noReply,
                 sorted.firstOrNull() ?: 0.0, med, sorted.lastOrNull() ?: 0.0, jit, sorted.isNotEmpty(),
-                a.ip, a.port, name, hex))
+                a.ip, a.port, name, hex, fa))
         }
         return rows
     }
-}
