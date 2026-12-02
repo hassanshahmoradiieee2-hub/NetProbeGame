@@ -280,7 +280,7 @@ object Pcap {
         return map.values.toList()
     }
 
-        fun analyze(all: List<Pkt>): List<Row> {
+            fun analyze(all: List<Pkt>): List<Row> {
         val pk = all.sortedBy { it.t }
         val local = findLocal(pk) ?: return emptyList()
         val accs = flows(pk, local)
