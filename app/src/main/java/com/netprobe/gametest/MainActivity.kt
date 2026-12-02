@@ -36,6 +36,7 @@ class MainActivity : Activity() {
     private lateinit var results: LinearLayout
     private lateinit var status: TextView
     private var running = false
+    private var fa = true
     private val reqExport = 2
     private val reqImport = 3
     private val cyan = Color.parseColor("#00E5FF")
@@ -75,13 +76,26 @@ class MainActivity : Activity() {
         super.onCreate(b)
         val prefs = getSharedPreferences("np", MODE_PRIVATE)
         fun pv(k: String, d: String = "") = prefs.getString(k, d) ?: d
+        fa = pv("lang", "fa") == "fa"
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(34), dp(14), dp(20))
         }
-        col.addView(TextView(this).apply {
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        head.addView(TextView(this).apply {
             text = "NetProbe Game"; textSize = 24f; setTextColor(cyan); setTypeface(null, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        head.addView(Button(this).apply {
+            isAllCaps = false
+            text = if (fa) "English" else "فارسی"
+            setOnClickListener {
+                fa = !fa
+                text = if (fa) "English" else "فارسی"
+                getSharedPreferences("np", MODE_PRIVATE).edit().putString("lang", if (fa) "fa" else "en").apply()
+                render()
+            }
         })
+        col.addView(head)
         val lp = { LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) } }
 
         val c1 = card("1) UDP test")
@@ -165,6 +179,29 @@ class MainActivity : Activity() {
         else -> "#FF5252"
     }
 
+    private fun rowText(r: Row): String = buildString {
+        append("${r.test}: ${r.verdict}\n")
+        if (fa) {
+            if (r.detailFa.isNotEmpty()) {
+                append(r.detailFa)
+            } else {
+                val m = Fa.verdict(r.verdict)
+                if (m.isNotEmpty()) append(m).append("\n")
+                append(r.detail)
+            }
+            if (r.hasStats) {
+                append("\nمیانگین ${fmt(r.avg)} میلی‌ثانیه، کمینه ${fmt(r.min)}، بیشینه ${fmt(r.max)}")
+                append("\njitter ${fmt(r.jitter)} میلی‌ثانیه، از دست رفتن ${fmt(r.loss)}٪")
+            }
+        } else {
+            append(r.detail)
+            if (r.hasStats) {
+                append("\navg ${fmt(r.avg)} ms  min ${fmt(r.min)}  max ${fmt(r.max)}")
+                append("\njitter ${fmt(r.jitter)} ms  loss ${fmt(r.loss)}%")
+            }
+        }
+    }
+
     private fun render() {
         results.removeAllViews()
         for (run in runs) {
@@ -179,13 +216,7 @@ class MainActivity : Activity() {
                     setPadding(dp(12), dp(8), dp(12), dp(8))
                     setBackgroundColor(Color.parseColor("#14213A"))
                     setTextColor(Color.parseColor(verdictColor(r.verdict)))
-                    text = buildString {
-                        append("${r.test}: ${r.verdict}\n${r.detail}")
-                        if (r.hasStats) {
-                            append("\navg ${fmt(r.avg)} ms  min ${fmt(r.min)}  max ${fmt(r.max)}")
-                            append("\njitter ${fmt(r.jitter)} ms  loss ${fmt(r.loss)}%")
-                        }
-                    }
+                    text = rowText(r)
                     if (r.tgtIp.isNotEmpty()) setOnClickListener { useTarget(r) }
                 }
                 results.addView(tv, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
@@ -203,7 +234,7 @@ class MainActivity : Activity() {
             etTcpPort.setText(r.tgtPort.toString())
         }
         scroll.smoothScrollTo(0, 0)
-        toast("Loaded into the ${r.proto} test card")
+        toast(if (fa) "در کارت تست ${r.proto} بارگذاری شد" else "Loaded into the ${r.proto} test card")
     }
 
     private fun post(run: Run, r: Row) {
@@ -329,13 +360,15 @@ class MainActivity : Activity() {
                 setStatus("Reading capture...")
                 val bytes = readCapped(uri, 60 * 1024 * 1024)
                 if (bytes == null) {
-                    post(run, Row("CAPTURE", "ERROR", "cannot read the file, or it is larger than 60 MB (trim it in Wireshark)"))
+                    post(run, Row("CAPTURE", "ERROR", "cannot read the file, or it is larger than 60 MB (trim it in Wireshark)",
+                        detailFa = "فایل خوانده نشد یا بزرگ‌تر از ۶۰ مگابایت است (در Wireshark کوتاهش کنید)."))
                     return@launch
                 }
                 setStatus("Analyzing capture...")
                 val pk = Pcap.parse(bytes)
                 if (pk.isEmpty()) {
-                    post(run, Row("CAPTURE", "ERROR", "no IPv4/IPv6 UDP or TCP packets found (unsupported format?)"))
+                    post(run, Row("CAPTURE", "ERROR", "no IPv4/IPv6 UDP or TCP packets found (unsupported format?)",
+                        detailFa = "هیچ بسته‌ی IPv4/IPv6 از نوع UDP یا TCP پیدا نشد (شاید فرمت پشتیبانی نمی‌شود)."))
                     return@launch
                 }
                 val rows = Diagnose.run(pk) + Pcap.analyze(pk)
@@ -373,11 +406,12 @@ class MainActivity : Activity() {
 
     private fun buildCsv(): String {
         val sb = StringBuilder("\uFEFF")
-        sb.append("time,host,port,resolved_ip,test,verdict,loss_pct,min_ms,avg_ms,max_ms,jitter_ms,detail\n")
+        sb.append("time,host,port,resolved_ip,test,verdict,loss_pct,min_ms,avg_ms,max_ms,jitter_ms,detail,detail_fa\n")
         for (run in runs.reversed()) {
             for (r in run.rows) {
                 sb.append(listOf(run.time, q(run.host), run.port, run.ip, q(r.test), r.verdict,
-                    fmt(r.loss), fmt(r.min), fmt(r.avg), fmt(r.max), fmt(r.jitter), q(r.detail))
+                    fmt(r.loss), fmt(r.min), fmt(r.avg), fmt(r.max), fmt(r.jitter),
+                    q(r.detail), q(if (r.detailFa.isNotEmpty()) r.detailFa else Fa.verdict(r.verdict)))
                     .joinToString(",")).append("\n")
             }
         }
