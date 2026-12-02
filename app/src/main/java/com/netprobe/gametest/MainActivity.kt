@@ -157,9 +157,11 @@ class MainActivity : Activity() {
     }
 
     private fun verdictColor(v: String) = when (v) {
-        "OK", "NO_PROBLEM_FOUND" -> "#00E676"
+        "OK", "NO_PROBLEM_FOUND", "ALL_OK", "WORKING" -> "#00E676"
         "SKIPPED", "INFO", "INBOUND_ONLY" -> "#90A4AE"
-        "NO_RESPONSE_INCONCLUSIVE", "FEW_PACKETS" -> "#FFD54F"
+        "NO_RESPONSE_INCONCLUSIVE", "FEW_PACKETS", "MINOR_ISSUES_ONLY",
+        "SERVER_CLOSED_AFTER_CLIENTHELLO", "TLS_RESET_BY_SERVER", "TLS_ALERT",
+        "UDP_STALLS", "UDP_NO_REPLY", "DNS_NXDOMAIN" -> "#FFD54F"
         else -> "#FF5252"
     }
 
