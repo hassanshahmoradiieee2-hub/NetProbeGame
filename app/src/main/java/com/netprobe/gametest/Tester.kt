@@ -12,6 +12,7 @@ data class Row(
     val tgtIp: String = "", val tgtPort: Int = 0, val proto: String = "", val payloadHex: String = "",
     val detailFa: String = ""
 )
+
 object Tester {
     private val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
         override fun checkClientTrusted(c: Array<java.security.cert.X509Certificate>?, a: String?) {}
@@ -109,13 +110,20 @@ object Tester {
             jit > maxOf(30.0, avg * 0.5) -> "UNSTABLE_PING"
             else -> "OK"
         }
-        val detail = "answered $ok/$n   " + kinds.entries.joinToString(" ") { "${it.key}=${it.value}" }
-        return Row(test, verdict, detail, loss, rtts.minOrNull() ?: 0.0, avg, rtts.maxOrNull() ?: 0.0, jit, true)
+        val kindsText = kinds.entries.joinToString(" ") { "${it.key}=${it.value}" }
+        val detail = "answered $ok/$n   $kindsText"
+        val detailFa = "${Fa.verdict(verdict)}\nپاسخ ${ok} از ${n} نمونه   $kindsText"
+        return Row(test, verdict, detail, loss, rtts.minOrNull() ?: 0.0, avg, rtts.maxOrNull() ?: 0.0, jit, true,
+            detailFa = detailFa)
     }
 
     fun dns(host: String): Pair<Row, InetAddress?> {
         if (isIp(host)) {
-            return Pair(Row("DNS", "SKIPPED", "host is already an IP address"), InetAddress.getByName(host))
+            return Pair(
+                Row("DNS", "SKIPPED", "host is already an IP address",
+                    detailFa = "میزبان از قبل یک آدرس IP است؛ نیازی به DNS نیست."),
+                InetAddress.getByName(host)
+            )
         }
         val t0 = System.nanoTime()
         return try {
@@ -123,9 +131,17 @@ object Tester {
             val ms = (System.nanoTime() - t0) / 1e6
             val ips = all.joinToString(", ") { it.hostAddress ?: "" }
             val pick = all.firstOrNull { it is Inet4Address } ?: all[0]
-            Pair(Row("DNS", "OK", String.format(Locale.US, "%.1f ms -> %s", ms, ips)), pick)
+            Pair(
+                Row("DNS", "OK", String.format(Locale.US, "%.1f ms -> %s", ms, ips),
+                    detailFa = String.format(Locale.US, "ترجمه‌ی دامنه در %.1f میلی‌ثانیه انجام شد: %s", ms, ips)),
+                pick
+            )
         } catch (e: Exception) {
-            Pair(Row("DNS", "DNS_FAIL", "cannot resolve $host"), null)
+            Pair(
+                Row("DNS", "DNS_FAIL", "cannot resolve $host",
+                    detailFa = "دامنه‌ی ${host} resolve نشد."),
+                null
+            )
         }
     }
 
@@ -158,7 +174,10 @@ object Tester {
     fun tlsCheck(a: InetAddress, port: Int, host: String, sniIn: String, progress: (String) -> Unit): Row {
         progress("TLS / SNI check")
         val sni = sniIn.ifBlank { host }
-        if (isIp(sni)) return Row("TLS/SNI", "SKIPPED", "enter a domain as host or SNI to run this test")
+        if (isIp(sni)) {
+            return Row("TLS/SNI", "SKIPPED", "enter a domain as host or SNI to run this test",
+                detailFa = "برای اجرای این تست، یک دامنه به‌عنوان میزبان یا SNI وارد کنید.")
+        }
         val real = tls(a, port, sni, 4000)
         val neutral = tls(a, port, "www.example.com", 4000)
         val bad = setOf("TIMEOUT", "RESET")
@@ -168,6 +187,7 @@ object Tester {
             real in bad && neutral in bad -> "BLOCKED_OR_RESET_ALL"
             else -> "HANDSHAKE_$real"
         }
-        return Row("TLS/SNI", verdict, "sni=$sni: $real   neutral sni: $neutral")
+        return Row("TLS/SNI", verdict, "sni=$sni: $real   neutral sni: $neutral",
+            detailFa = "${Fa.verdict(verdict)}\nنتیجه با SNI واقعی (${sni}): ${real}\nنتیجه با SNI خنثی (www.example.com): ${neutral}")
     }
 }
