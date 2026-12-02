@@ -8,7 +8,7 @@ import kotlin.math.max
 class Pkt(
     val t: Double, val proto: Int, val src: String, val sp: Int,
     val dst: String, val dp: Int, val payload: ByteArray, val flags: Int, val len: Int,
-    val seq: Long = 0L
+    val seq: Long = 0L, val ttl: Int = 0
 )
 
 object Pcap {
@@ -138,14 +138,16 @@ object Pcap {
         if (v == 4) {
             if (end - p < 20) return null
             val ihl = (b[p].toInt() and 15) * 4
+            val ttl = b[p + 8].toInt() and 255
             val proto = b[p + 9].toInt() and 255
             if ((be16(b, p + 6) and 0x1FFF) != 0) return null
             val total = be16(b, p + 2)
             val ipEnd = if (total >= ihl && p + total <= end) p + total else end
-            return l4(b, p + ihl, ipEnd, proto, ip4(b, p + 12), ip4(b, p + 16), t)
+            return l4(b, p + ihl, ipEnd, proto, ip4(b, p + 12), ip4(b, p + 16), t, ttl)
         }
         if (v == 6) {
             if (end - p < 40) return null
+            val ttl = b[p + 7].toInt() and 255
             var nh = b[p + 6].toInt() and 255
             var q = p + 40
             while ((nh == 0 || nh == 43 || nh == 60) && q + 8 <= end) {
@@ -153,18 +155,18 @@ object Pcap {
                 nh = b[q].toInt() and 255
                 q += l
             }
-            return l4(b, q, end, nh, ip6(b, p + 8), ip6(b, p + 24), t)
+            return l4(b, q, end, nh, ip6(b, p + 8), ip6(b, p + 24), t, ttl)
         }
         return null
     }
 
-    private fun l4(b: ByteArray, s: Int, e: Int, proto: Int, src: String, dst: String, t: Double): Pkt? {
+    private fun l4(b: ByteArray, s: Int, e: Int, proto: Int, src: String, dst: String, t: Double, ttl: Int): Pkt? {
         if (proto == 17 && e - s >= 8) {
             val ulen = be16(b, s + 4)
             val pe = if (ulen >= 8 && s + ulen <= e) s + ulen else e
             val ps = s + 8
             val keep = minOf(pe, ps + 1400)
-            return Pkt(t, 17, src, be16(b, s), dst, be16(b, s + 2), b.copyOfRange(ps, keep), 0, pe - ps)
+            return Pkt(t, 17, src, be16(b, s), dst, be16(b, s + 2), b.copyOfRange(ps, keep), 0, pe - ps, 0L, ttl)
         }
         if (proto == 6 && e - s >= 20) {
             val doff = ((b[s + 12].toInt() and 0xF0) shr 4) * 4
@@ -174,7 +176,7 @@ object Pcap {
             val n = if (ps <= e) e - ps else 0
             val keep = if (n >= 6 && b[ps] == 0x16.toByte() && b[ps + 5] == 1.toByte()) minOf(n, 700) else minOf(n, 6)
             val payload = if (ps <= e) b.copyOfRange(ps, ps + keep) else ByteArray(0)
-            return Pkt(t, 6, src, be16(b, s), dst, be16(b, s + 2), payload, flags, n, seq)
+            return Pkt(t, 6, src, be16(b, s), dst, be16(b, s + 2), payload, flags, n, seq, ttl)
         }
         if (proto == 1 && e - s >= 8 + 24) {
             val type = b[s].toInt() and 255
@@ -187,7 +189,7 @@ object Pcap {
             val oproto = b[o + 9].toInt() and 255
             val odst = ip4(b, o + 16)
             val odp = if (oproto == 6 || oproto == 17) be16(b, o + oihl + 2) else 0
-            return Pkt(t, 1, src, code, odst, odp, ByteArray(0), type, 0)
+            return Pkt(t, 1, src, code, odst, odp, ByteArray(0), type, 0, 0L, ttl)
         }
         return null
     }
@@ -211,7 +213,9 @@ object Pcap {
         var first = 0.0; var last = 0.0; var started = false
         var pending = 0; var lastSent = 0.0; var answered = 0
         val rtts = ArrayList<Double>()
-        var lastRecv = -1.0; var stalls = 0; var inStall = false; var maxGap = 0.0
+        var lastRecv = -1.0; var maxGap = 0.0
+        val gaps = ArrayList<Double>()
+        var stalls = 0; var stallTh = 3.0
         var syn = 0; var synack = 0; var rst = 0
         var payload: ByteArray? = null
     }
@@ -245,7 +249,6 @@ object Pcap {
                 a.sent++; a.sb += p.len
                 a.pending++; a.lastSent = p.t
                 if (p.proto == 17 && a.payload == null && p.payload.isNotEmpty()) a.payload = p.payload
-                if (a.lastRecv >= 0 && !a.inStall && p.t - a.lastRecv > 3.0) { a.stalls++; a.inStall = true }
                 if (p.proto == 6 && (p.flags and 0x12) == 0x02) a.syn++
             } else {
                 a.recv++; a.rb += p.len
@@ -254,14 +257,25 @@ object Pcap {
                     a.answered += a.pending
                     a.pending = 0
                 }
-                if (a.lastRecv >= 0) a.maxGap = max(a.maxGap, p.t - a.lastRecv)
+                if (a.lastRecv >= 0) {
+                    val g = p.t - a.lastRecv
+                    a.gaps.add(g)
+                    if (g > a.maxGap) a.maxGap = g
+                }
                 a.lastRecv = p.t
-                a.inStall = false
                 if (p.proto == 6) {
                     if ((p.flags and 0x12) == 0x12) a.synack++
                     if ((p.flags and 0x04) != 0) a.rst++
                 }
             }
+        }
+        // a gap counts as a stall only if it is large compared with the flow's own rhythm
+        for (a in map.values) {
+            if (a.gaps.isEmpty()) continue
+            val sg = a.gaps.sorted()
+            val med = sg[sg.size / 2]
+            a.stallTh = max(3.0, 5 * med)
+            a.stalls = a.gaps.count { it > a.stallTh }
         }
         return map.values.toList()
     }
@@ -273,15 +287,14 @@ object Pcap {
         val rows = ArrayList<Row>()
         val dur = pk.last().t - pk.first().t
         rows.add(Row("CAPTURE", "INFO",
-            "local host $local   ${pk.size} packets   ${f1(dur)} s   ${accs.size} remote endpoints (top 40 shown)"))
+            "local host $local   ${pk.size} packets   ${f1(dur)} s   ${accs.size} remote endpoints (top 40 shown below)"))
         for (a in accs.sortedByDescending { it.sent + it.recv }.take(40)) {
             val verdict = when {
                 a.proto == 6 && a.syn > 0 && a.synack == 0 -> "SYN_NO_REPLY"
                 a.sent == 0 -> "INBOUND_ONLY"
                 a.recv == 0 -> "NO_REPLY"
-                a.proto == 6 && a.rst > 0 -> "RESET_SEEN"
-                a.lastSent - a.lastRecv > 5.0 -> "REPLIES_STOPPED"
-                a.stalls > 0 -> "STALLS"
+                a.proto == 17 && a.lastSent - a.lastRecv > 5.0 -> "REPLIES_STOPPED"
+                a.proto == 17 && a.stalls > 0 -> "STALLS"
                 a.sent + a.recv < 4 -> "FEW_PACKETS"
                 else -> "OK"
             }
@@ -292,7 +305,7 @@ object Pcap {
             val noReply = if (a.sent > 0) max(0, a.sent - a.answered) * 100.0 / a.sent else 0.0
             val name = if (a.proto == 17) "UDP" else "TCP"
             var detail = "sent ${a.sent} (${a.sb} B)  recv ${a.recv} (${a.rb} B)  ${f1(a.last - a.first)} s" +
-                "\nno-reply ${f1(noReply)}%  stalls ${a.stalls}  max gap ${f1(a.maxGap)} s"
+                "\nno-reply ${f1(noReply)}%  stalls ${a.stalls} (gap > ${f1(a.stallTh)} s)  max gap ${f1(a.maxGap)} s"
             if (a.proto == 6) detail += "\nsyn ${a.syn}  synack ${a.synack}  rst ${a.rst}"
             detail += "\n(avg = median RTT estimate; loss = no-reply rate)  Tap to load into $name test card"
             val hex = a.payload?.joinToString("") { "%02x".format(it.toInt() and 255) } ?: ""
