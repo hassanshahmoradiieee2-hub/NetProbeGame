@@ -795,4 +795,99 @@ object Pcap {
             )
         )
 
-   
+        for (a in accs.sortedByDescending { it.sent + it.recv }.take(40)) {
+            val verdict = when {
+                a.proto == 6 && a.syn > 0 && a.synack == 0 ->
+                    "SYN_NO_REPLY"
+
+                a.sent == 0 ->
+                    "INBOUND_ONLY"
+
+                a.recv == 0 ->
+                    "NO_REPLY"
+
+                a.proto == 17 && a.lastSent - a.lastRecv > 5.0 ->
+                    "REPLIES_STOPPED"
+
+                a.proto == 17 && a.stalls > 0 ->
+                    "STALLS"
+
+                a.sent + a.recv < 4 ->
+                    "FEW_PACKETS"
+
+                else ->
+                    "OK"
+            }
+
+            val sorted = a.rtts.sorted()
+
+            val med = if (sorted.isEmpty()) {
+                0.0
+            } else {
+                sorted[sorted.size / 2]
+            }
+
+            var jit = 0.0
+
+            if (a.rtts.size > 1) {
+                jit = (1 until a.rtts.size)
+                    .map { abs(a.rtts[it] - a.rtts[it - 1]) }
+                    .average()
+            }
+
+            val noReply = if (a.sent > 0) {
+                max(0, a.sent - a.answered) * 100.0 / a.sent
+            } else {
+                0.0
+            }
+
+            val name = if (a.proto == 17) "UDP" else "TCP"
+
+            var detail =
+                "sent ${a.sent} (${a.sb} B)  recv ${a.recv} (${a.rb} B)  ${f1(a.last - a.first)} s" +
+                    "\nno-reply ${f1(noReply)}%  stalls ${a.stalls} (gap > ${f1(a.stallTh)} s)  max gap ${f1(a.maxGap)} s"
+
+            if (a.proto == 6) {
+                detail += "\nsyn ${a.syn}  synack ${a.synack}  rst ${a.rst}"
+            }
+
+            detail += "\n(avg = median RTT estimate; loss = no-reply rate)  Tap to load into $name test card"
+
+            var fa =
+                "${Fa.verdict(verdict)}\n" +
+                    "ارسال ${a.sent} بسته (${a.sb} بایت)، دریافت ${a.recv} بسته (${a.rb} بایت)، مدت ${f1(a.last - a.first)} ثانیه\n" +
+                    "نرخ بی‌پاسخی ${f1(noReply)}٪، وقفه‌ها ${a.stalls} (بیش از ${f1(a.stallTh)} ثانیه)، بیشترین فاصله ${f1(a.maxGap)} ثانیه"
+
+            if (a.proto == 6) {
+                fa += "\nتعداد SYN ${a.syn}، SYN-ACK ${a.synack}، RST ${a.rst}"
+            }
+
+            fa += "\n(میانگین = میانه‌ی RTT تخمینی؛ loss = نرخ بی‌پاسخی) برای بارگذاری در کارت تست ${name} لمس کنید."
+
+            val hex = a.payload?.joinToString("") {
+                "%02x".format(it.toInt() and 255)
+            } ?: ""
+
+            rows.add(
+                Row(
+                    "$name ${a.ip}:${a.port}",
+                    verdict,
+                    detail,
+                    noReply,
+                    sorted.firstOrNull() ?: 0.0,
+                    med,
+                    sorted.lastOrNull() ?: 0.0,
+                    jit,
+                    sorted.isNotEmpty(),
+                    a.ip,
+                    a.port,
+                    name,
+                    hex,
+                    fa
+                )
+            )
+        }
+
+        return rows
+    }
+}
