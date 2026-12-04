@@ -172,7 +172,6 @@ object Pcap {
             }
 
             if (type == 1L && tlen >= 20) {
-                // Interface Description Block
                 val link = r.u16(o + 8)
 
                 var tick = 1e-6
@@ -209,7 +208,6 @@ object Pcap {
                 ticks.add(tick)
 
             } else if (type == 6L && tlen >= 32) {
-                // Enhanced Packet Block
                 val ifidLong = r.u32(o + 8)
 
                 if (ifidLong <= Int.MAX_VALUE.toLong()) {
@@ -272,19 +270,16 @@ object Pcap {
         val end = off + len
 
         when (link) {
-            // Raw IP
             101, 12, 228, 229 -> {
-                // No link-layer header
+                // Raw IP
             }
 
-            // Ethernet
             1 -> {
                 if (len < 14) return null
 
                 var et = be16(b, p + 12)
                 p += 14
 
-                // VLAN / QinQ
                 while (
                     (et == 0x8100 || et == 0x88A8 || et == 0x9100) &&
                     p <= end - 4
@@ -298,7 +293,6 @@ object Pcap {
                 }
             }
 
-            // Linux cooked capture
             113 -> {
                 if (len < 16) return null
 
@@ -310,7 +304,6 @@ object Pcap {
                 }
             }
 
-            // Linux cooked capture v2
             276 -> {
                 if (len < 20) return null
 
@@ -322,7 +315,6 @@ object Pcap {
                 }
             }
 
-            // BSD loopback
             0 -> {
                 if (len < 4) return null
                 p += 4
@@ -335,7 +327,6 @@ object Pcap {
 
         val version = (b[p].toInt() and 0xF0) shr 4
 
-        // IPv4
         if (version == 4) {
             if (end - p < 20) return null
 
@@ -351,9 +342,6 @@ object Pcap {
                 return null
             }
 
-            // Skip IPv4 fragments.
-            // MF = 0x2000, fragment offset = 0x1FFF.
-            // DF is not included in this mask.
             val fragment = be16(b, p + 6)
 
             if ((fragment and 0x3FFF) != 0) {
@@ -376,13 +364,11 @@ object Pcap {
             )
         }
 
-        // IPv6
         if (version == 6) {
             if (end - p < 40) return null
 
             val payloadLength = be16(b, p + 4)
 
-            // IPv6 jumbograms are not handled.
             if (payloadLength == 0) return null
 
             if (payloadLength > end - p - 40) {
@@ -397,7 +383,6 @@ object Pcap {
 
             var extensionCount = 0
 
-            // Hop-by-Hop, Routing, Destination Options, AH
             while (
                 nh == 0 ||
                 nh == 43 ||
@@ -426,16 +411,8 @@ object Pcap {
                 q += length
             }
 
-            // IPv6 fragment header.
-            // Fragment reassembly is not implemented.
-            if (nh == 44) {
-                return null
-            }
-
-            // ESP is encrypted.
-            if (nh == 50) {
-                return null
-            }
+            if (nh == 44) return null
+            if (nh == 50) return null
 
             return l4(
                 b,
@@ -467,7 +444,6 @@ object Pcap {
             return null
         }
 
-        // UDP
         if (proto == 17) {
             if (e - s < 8) return null
 
@@ -496,13 +472,11 @@ object Pcap {
             )
         }
 
-        // TCP
         if (proto == 6) {
             if (e - s < 20) return null
 
             val doff = ((b[s + 12].toInt() and 0xF0) shr 4) * 4
 
-            // TCP header must be at least 20 bytes and fit in segment.
             if (doff < 20 || doff > e - s) {
                 return null
             }
@@ -544,7 +518,6 @@ object Pcap {
             )
         }
 
-        // ICMP IPv4 Destination Unreachable
         if (proto == 1 && e - s >= 8 + 20) {
             val type = b[s].toInt() and 255
 
@@ -670,7 +643,6 @@ object Pcap {
             cnt[p.dst] = (cnt[p.dst] ?: 0) + 1
         }
 
-        // Prefer private/local addresses when available.
         val localCandidates = cnt.filterKeys { isPrivate(it) }
 
         return if (localCandidates.isNotEmpty()) {
@@ -680,7 +652,6 @@ object Pcap {
         }
     }
 
-    // pk must be sorted by time
     fun flows(pk: List<Pkt>, local: String): List<Acc> {
         val map = LinkedHashMap<String, Acc>()
 
@@ -728,8 +699,6 @@ object Pcap {
                 a.recv++
                 a.rb += p.len
 
-                // One received packet can answer at most one pending packet.
-                // This is only an approximate RTT for generic UDP flows.
                 if (a.pending > 0 && p.t - a.lastSent <= 5.0) {
                     a.rtts.add((p.t - a.lastSent) * 1000.0)
                     a.answered++
@@ -760,8 +729,6 @@ object Pcap {
             }
         }
 
-        // A gap counts as a stall only if it is large
-        // compared with the flow's own rhythm.
         for (a in map.values) {
             if (a.gaps.isEmpty()) continue
 
@@ -841,53 +808,4 @@ object Pcap {
                 0.0
             }
 
-            val name = if (a.proto == 17) "UDP" else "TCP"
-
-            var detail =
-                "sent ${a.sent} (${a.sb} B)  recv ${a.recv} (${a.rb} B)  ${f1(a.last - a.first)} s" +
-                    "\nno-reply ${f1(noReply)}%  stalls ${a.stalls} (gap > ${f1(a.stallTh)} s)  max gap ${f1(a.maxGap)} s"
-
-            if (a.proto == 6) {
-                detail += "\nsyn ${a.syn}  synack ${a.synack}  rst ${a.rst}"
-            }
-
-            detail += "\n(avg = median RTT estimate; loss = no-reply rate)  Tap to load into $name test card"
-
-            var fa =
-                "${Fa.verdict(verdict)}\n" +
-                    "ارسال ${a.sent} بسته (${a.sb} بایت)، دریافت ${a.recv} بسته (${a.rb} بایت)، مدت ${f1(a.last - a.first)} ثانیه\n" +
-                    "نرخ بی‌پاسخی ${f1(noReply)}٪، وقفه‌ها ${a.stalls} (بیش از ${f1(a.stallTh)} ثانیه)، بیشترین فاصله ${f1(a.maxGap)} ثانیه"
-
-            if (a.proto == 6) {
-                fa += "\nتعداد SYN ${a.syn}، SYN-ACK ${a.synack}، RST ${a.rst}"
-            }
-
-            fa += "\n(میانگین = میانه‌ی RTT تخمینی؛ loss = نرخ بی‌پاسخی) برای بارگذاری در کارت تست ${name} لمس کنید."
-
-            val hex = a.payload?.joinToString("") {
-                "%02x".format(it.toInt() and 255)
-            } ?: ""
-
-            rows.add(
-                Row(
-                    "$name ${a.ip}:${a.port}",
-                    verdict,
-                    detail,
-                    noReply,
-                    sorted.firstOrNull() ?: 0.0,
-                    med,
-                    sorted.lastOrNull() ?: 0.0,
-                    jit,
-                    sorted.isNotEmpty(),
-                    a.ip,
-                    a.port,
-                    name,
-                    hex,
-                    fa
-                )
-            )
-        }
-
-        return rows
-    }
-}
+            val name = if (a
