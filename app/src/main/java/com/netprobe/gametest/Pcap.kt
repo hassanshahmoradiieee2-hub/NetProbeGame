@@ -808,4 +808,98 @@ object Pcap {
                 0.0
             }
 
-            val name = if (a
+            val name = if (a.proto == 17) "UDP" else "TCP"
+
+            val avgRtt = if (sorted.isNotEmpty()) {
+                sorted.average()
+            } else {
+                0.0
+            }
+
+            val minRtt = if (sorted.isNotEmpty()) {
+                sorted.first()
+            } else {
+                0.0
+            }
+
+            val maxRtt = if (sorted.isNotEmpty()) {
+                sorted.last()
+            } else {
+                0.0
+            }
+
+            val hasStats = sorted.isNotEmpty()
+
+            val payloadHex = a.payload?.take(48)?.joinToString("") {
+                "%02X".format(it)
+            } ?: ""
+
+            val detail = buildString {
+                append("$name ${a.ip}:${a.port}")
+                append(" | Sent: ${a.sent}")
+                append(" | Received: ${a.recv}")
+                append(" | No reply: ${f1(noReply)}%")
+
+                if (hasStats) {
+                    append(" | RTT median: ${f1(med)} ms")
+                    append(" | RTT avg: ${f1(avgRtt)} ms")
+                    append(" | Jitter: ${f1(jit)} ms")
+                }
+
+                if (a.proto == 17) {
+                    append(" | Max gap: ${f1(a.maxGap)} s")
+                    append(" | Stalls: ${a.stalls}")
+                }
+
+                if (a.rst > 0) {
+                    append(" | RST: ${a.rst}")
+                }
+            }
+
+            val detailFa = buildString {
+                append("$name ${a.ip}:${a.port}")
+                append(" | ارسال: ${a.sent}")
+                append(" | دریافت: ${a.recv}")
+                append(" | بدون پاسخ: ${f1(noReply)} درصد")
+
+                if (hasStats) {
+                    append(" | میانه RTT: ${f1(med)} میلی‌ثانیه")
+                    append(" | میانگین RTT: ${f1(avgRtt)} میلی‌ثانیه")
+                    append(" | نوسان RTT: ${f1(jit)} میلی‌ثانیه")
+                }
+
+                if (a.proto == 17) {
+                    append(" | بیشترین فاصله دریافت: ${f1(a.maxGap)} ثانیه")
+                    append(" | توقف‌های ارتباطی: ${a.stalls}")
+                }
+
+                if (a.rst > 0) {
+                    append(" | تعداد RST: ${a.rst}")
+                }
+            }
+
+            rows.add(
+                Row(
+                    test = "$name ${a.ip}:${a.port}",
+                    verdict = verdict,
+                    detail = detail,
+                    loss = noReply,
+                    min = minRtt,
+                    avg = avgRtt,
+                    max = maxRtt,
+                    jitter = jit,
+                    hasStats = hasStats,
+                    tgtIp = a.ip,
+                    tgtPort = a.port,
+                    proto = name,
+                    payloadHex = payloadHex,
+                    detailFa = detailFa
+                )
+            )
+        }
+
+        rows.addAll(Latency.analyze(pk))
+
+        return rows
+    }
+}
