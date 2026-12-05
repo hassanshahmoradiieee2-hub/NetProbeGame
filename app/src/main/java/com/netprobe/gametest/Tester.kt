@@ -22,9 +22,8 @@ data class Row(
     val proto: String = "",
     val payloadHex: String = "",
     val detailFa: String = "",
-    // This distinguishes connection failures / missing UDP replies
-    // from measured network packet loss.
-    val lossLabel: String = "loss"
+    val lossLabel: String = "loss",
+    val tgtHost: String = ""
 )
 
 object Tester {
@@ -52,16 +51,12 @@ object Tester {
         return when {
             e is SocketTimeoutException || "timed out" in message ->
                 "TIMEOUT"
-
             "reset" in message || "broken pipe" in message ->
                 "RESET"
-
             "refused" in message ->
                 "REFUSED"
-
             "unreachable" in message || e is NoRouteToHostException ->
                 "UNREACHABLE"
-
             else ->
                 "ERR"
         }
@@ -90,7 +85,6 @@ object Tester {
                 InetSocketAddress(address, port),
                 timeoutMs
             )
-
             Pair(
                 (System.nanoTime() - started) / 1e6,
                 "CONNECTED"
@@ -137,13 +131,10 @@ object Tester {
 
         } catch (e: PortUnreachableException) {
             Pair(-1.0, "ICMP_UNREACH")
-
         } catch (e: SocketTimeoutException) {
             Pair(-1.0, "NO_RESPONSE")
-
         } catch (e: Exception) {
             Pair(-1.0, classify(e))
-
         } finally {
             socket.close()
         }
@@ -153,28 +144,20 @@ object Tester {
         values: List<Double>,
         fraction: Double
     ): Double {
-
         if (values.isEmpty()) return 0.0
-
         val sorted = values.sorted()
-
         val index = (
             ceil(fraction * sorted.size).toInt() - 1
         ).coerceIn(0, sorted.lastIndex)
-
         return sorted[index]
     }
 
     private fun calculateJitter(
         values: List<Double>
     ): Double {
-
         if (values.size < 2) return 0.0
-
         return (1 until values.size)
-            .map {
-                abs(values[it] - values[it - 1])
-            }
+            .map { abs(values[it] - values[it - 1]) }
             .average()
     }
 
@@ -192,13 +175,9 @@ object Tester {
                 InetSocketAddress(address, port),
                 timeoutMs
             )
-
             raw.soTimeout = timeoutMs
 
             val context = SSLContext.getInstance("TLS")
-
-            // Diagnostic-only certificate trust.
-            // This measures handshake reachability, not certificate validity.
             context.init(null, trustAll, null)
 
             val ssl = context.socketFactory.createSocket(
@@ -211,19 +190,15 @@ object Tester {
             val parameters = ssl.sslParameters
             parameters.serverNames = listOf(SNIHostName(sni))
             ssl.sslParameters = parameters
-
             ssl.startHandshake()
 
             "OK"
 
         } catch (e: SSLException) {
             val result = classify(e)
-
             if (result == "ERR") "ALERT" else result
-
         } catch (e: Exception) {
             classify(e)
-
         } finally {
             try {
                 raw.close()
@@ -242,15 +217,9 @@ object Tester {
 
         val connected = rtts.size
         val failed = samples - connected
-
-        val failurePercent =
-            failed * 100.0 / samples
-
-        val average =
-            if (rtts.isEmpty()) 0.0 else rtts.average()
-
-        val jitter =
-            calculateJitter(rtts)
+        val failurePercent = failed * 100.0 / samples
+        val average = if (rtts.isEmpty()) 0.0 else rtts.average()
+        val jitter = calculateJitter(rtts)
 
         val dominantFailure = outcomes
             .filterKeys { it != "CONNECTED" }
@@ -265,22 +234,14 @@ object Tester {
                 "UNREACHABLE" -> "UNREACHABLE"
                 else -> "TCP_CONNECT_FAILED"
             }
-
-            failed > 0 ->
-                "TCP_INTERMITTENT_FAILURE"
-
-            jitter > maxOf(30.0, average * 0.5) ->
-                "TCP_CONNECT_UNSTABLE"
-
-            else ->
-                "OK"
+            failed > 0 -> "TCP_INTERMITTENT_FAILURE"
+            jitter > maxOf(30.0, average * 0.5) -> "TCP_CONNECT_UNSTABLE"
+            else -> "OK"
         }
 
         val breakdown = outcomes.entries
             .sortedByDescending { it.value }
-            .joinToString(" ") {
-                "${it.key}=${it.value}"
-            }
+            .joinToString(" ") { "${it.key}=${it.value}" }
 
         val p95 = percentile(rtts, 0.95)
 
@@ -327,49 +288,28 @@ object Tester {
 
         val replies = rtts.size
         val noReply = samples - replies
-
-        val noReplyPercent =
-            noReply * 100.0 / samples
-
-        val average =
-            if (rtts.isEmpty()) 0.0 else rtts.average()
-
-        val jitter =
-            calculateJitter(rtts)
-
-        val unreachable =
-            outcomes["ICMP_UNREACH"] ?: 0
+        val noReplyPercent = noReply * 100.0 / samples
+        val average = if (rtts.isEmpty()) 0.0 else rtts.average()
+        val jitter = calculateJitter(rtts)
+        val unreachable = outcomes["ICMP_UNREACH"] ?: 0
 
         val verdict = when {
-            replies == 0 && unreachable > 0 ->
-                "UDP_ICMP_UNREACHABLE"
-
-            replies == 0 ->
-                "NO_RESPONSE_INCONCLUSIVE"
-
-            noReply > 0 ->
-                "UDP_INTERMITTENT_NO_REPLY"
-
-            jitter > maxOf(30.0, average * 0.5) ->
-                "UDP_RESPONSE_UNSTABLE"
-
-            else ->
-                "OK"
+            replies == 0 && unreachable > 0 -> "UDP_ICMP_UNREACHABLE"
+            replies == 0 -> "NO_RESPONSE_INCONCLUSIVE"
+            noReply > 0 -> "UDP_INTERMITTENT_NO_REPLY"
+            jitter > maxOf(30.0, average * 0.5) -> "UDP_RESPONSE_UNSTABLE"
+            else -> "OK"
         }
 
         val breakdown = outcomes.entries
             .sortedByDescending { it.value }
-            .joinToString(" ") {
-                "${it.key}=${it.value}"
-            }
+            .joinToString(" ") { "${it.key}=${it.value}" }
 
         val p95 = percentile(rtts, 0.95)
 
         val hex = payload
             .take(48)
-            .joinToString("") {
-                "%02X".format(it)
-            }
+            .joinToString("") { "%02X".format(it) }
 
         val detail =
             "UDP request/reply (echo-style): replies $replies/$samples; " +
@@ -426,27 +366,15 @@ object Tester {
 
         return try {
             val all = InetAddress.getAllByName(host)
-
-            val ms =
-                (System.nanoTime() - started) / 1e6
-
-            val ips = all.joinToString(", ") {
-                it.hostAddress ?: ""
-            }
-
-            val chosen =
-                all.firstOrNull { it is Inet4Address } ?: all[0]
+            val ms = (System.nanoTime() - started) / 1e6
+            val ips = all.joinToString(", ") { it.hostAddress ?: "" }
+            val chosen = all.firstOrNull { it is Inet4Address } ?: all[0]
 
             Pair(
                 Row(
                     "DNS",
                     "OK",
-                    String.format(
-                        Locale.US,
-                        "%.1f ms -> %s",
-                        ms,
-                        ips
-                    ),
+                    String.format(Locale.US, "%.1f ms -> %s", ms, ips),
                     min = ms,
                     avg = ms,
                     max = ms,
@@ -474,9 +402,7 @@ object Tester {
         }
     }
 
-    // Measures TCP connection establishment time.
-    // It is not ICMP ping. TCP retransmissions, duplicate ACKs
-    // and zero-window events must be analyzed from a PCAP.
+    // TCP connection establishment time, not ICMP ping.
     fun tcpPing(
         address: InetAddress,
         port: Int,
@@ -485,40 +411,21 @@ object Tester {
     ): Row {
 
         val samples = n.coerceIn(1, 200)
-
         val rtts = ArrayList<Double>()
         val outcomes = LinkedHashMap<String, Int>()
 
         for (i in 1..samples) {
             progress("TCP connect $i/$samples")
-
-            val (time, result) =
-                tcpConnect(address, port, 3000)
-
-            outcomes[result] =
-                (outcomes[result] ?: 0) + 1
-
-            if (time >= 0) {
-                rtts.add(time)
-            }
-
-            if (i < samples) {
-                Thread.sleep(250)
-            }
+            val (time, result) = tcpConnect(address, port, 3000)
+            outcomes[result] = (outcomes[result] ?: 0) + 1
+            if (time >= 0) rtts.add(time)
+            if (i < samples) Thread.sleep(250)
         }
 
-        return summarizeTcp(
-            address,
-            port,
-            samples,
-            rtts,
-            outcomes
-        )
+        return summarizeTcp(address, port, samples, rtts, outcomes)
     }
 
-    // Sends the specified payload and waits for a response.
-    // This is useful only when the destination is expected
-    // to answer that payload (for example, an echo service).
+    // Request/reply UDP probe. No response alone does not prove packet loss.
     fun udpProbe(
         address: InetAddress,
         port: Int,
@@ -528,41 +435,18 @@ object Tester {
     ): Row {
 
         val samples = n.coerceIn(1, 200)
-
         val rtts = ArrayList<Double>()
         val outcomes = LinkedHashMap<String, Int>()
 
         for (i in 1..samples) {
             progress("UDP request/reply $i/$samples")
-
-            val (time, result) =
-                udpRequestReply(
-                    address,
-                    port,
-                    1500,
-                    payload
-                )
-
-            outcomes[result] =
-                (outcomes[result] ?: 0) + 1
-
-            if (time >= 0) {
-                rtts.add(time)
-            }
-
-            if (i < samples) {
-                Thread.sleep(250)
-            }
+            val (time, result) = udpRequestReply(address, port, 1500, payload)
+            outcomes[result] = (outcomes[result] ?: 0) + 1
+            if (time >= 0) rtts.add(time)
+            if (i < samples) Thread.sleep(250)
         }
 
-        return summarizeUdp(
-            address,
-            port,
-            payload,
-            samples,
-            rtts,
-            outcomes
-        )
+        return summarizeUdp(address, port, payload, samples, rtts, outcomes)
     }
 
     fun tlsCheck(
@@ -574,9 +458,7 @@ object Tester {
     ): Row {
 
         progress("TLS / SNI check")
-
-        val sni =
-            sniIn.ifBlank { host }
+        val sni = sniIn.ifBlank { host }
 
         if (isIp(sni)) {
             return Row(
@@ -590,27 +472,15 @@ object Tester {
             )
         }
 
-        val real =
-            tls(address, port, sni, 4000)
-
-        val neutral =
-            tls(address, port, "www.example.com", 4000)
-
-        val suspicious =
-            setOf("TIMEOUT", "RESET")
+        val real = tls(address, port, sni, 4000)
+        val neutral = tls(address, port, "www.example.com", 4000)
+        val suspicious = setOf("TIMEOUT", "RESET")
 
         val verdict = when {
-            real == "OK" ->
-                "OK"
-
-            real in suspicious && neutral !in suspicious ->
-                "SNI_FILTERING_SUSPECT"
-
-            real in suspicious && neutral in suspicious ->
-                "BOTH_SNI_ATTEMPTS_FAILED"
-
-            else ->
-                "TLS_HANDSHAKE_$real"
+            real == "OK" -> "OK"
+            real in suspicious && neutral !in suspicious -> "SNI_FILTERING_SUSPECT"
+            real in suspicious && neutral in suspicious -> "BOTH_SNI_ATTEMPTS_FAILED"
+            else -> "TLS_HANDSHAKE_$real"
         }
 
         val detail =
@@ -631,7 +501,8 @@ object Tester {
             tgtIp = address.hostAddress ?: "",
             tgtPort = port,
             proto = "TCP",
-            detailFa = detailFa
+            detailFa = detailFa,
+            tgtHost = sni
         )
     }
 }
