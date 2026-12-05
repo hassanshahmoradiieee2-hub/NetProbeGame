@@ -1,3 +1,4 @@
+
 package com.netprobe.gametest
 
 import java.util.Locale
@@ -6,7 +7,8 @@ import kotlin.math.abs
 object Diagnose {
     private class F(
         val sev: Int, val code: String, val key: String, var t: Double, var n: Int,
-        val text: String, val where: String, val fa: String, val faWhere: String
+        val text: String, val where: String, val fa: String, val faWhere: String,
+        val tgtIp: String, val tgtPort: Int, val proto: String, val tgtHost: String
     )
 
     private class Q(val t: Double, val name: String, var answered: Boolean = false)
@@ -152,11 +154,19 @@ object Diagnose {
         val tEnd = pk.last().t
         val found = LinkedHashMap<String, F>()
         val ipName = HashMap<String, String>()
+        var currentTargetIp = ""
+        var currentTargetPort = 0
+        var currentTargetProto = ""
+        var currentTargetHost = ""
+        val targetByKey = HashMap<String, Triple<String, Int, String>>()
 
         fun add(sev: Int, code: String, key: String, t: Double, text: String, where: String, fa: String, faWhere: String) {
-            val k = "$code|$key"
+            val k = "$code|$key|$currentTargetIp|$currentTargetPort|$currentTargetProto"
             val f = found[k]
-            if (f == null) found[k] = F(sev, code, key, t, 1, text, where, fa, faWhere) else f.n++
+            if (f == null) {
+                found[k] = F(sev, code, key, t, 1, text, where, fa, faWhere,
+                    currentTargetIp, currentTargetPort, currentTargetProto, currentTargetHost)
+            } else f.n++
         }
         fun rel(t: Double) = f1(t - t0) + " s"
         fun relFa(t: Double) = f1(t - t0) + " ثانیه"
@@ -281,6 +291,11 @@ object Diagnose {
         for (c in conns.values) {
             val nm = c.sni ?: ipName[c.ip] ?: c.ip
             val key = "$nm:${c.port}"
+            currentTargetIp = c.ip
+            currentTargetPort = c.port
+            currentTargetProto = if (c.hasCH) "TLS" else "TCP"
+            currentTargetHost = c.sni ?: ipName[c.ip].orEmpty()
+            targetByKey.putIfAbsent(key, Triple(c.ip, c.port, currentTargetProto))
             val rtt = if (c.synT >= 0 && c.synackT >= c.synT) c.synackT - c.synT else -1.0
             if (c.hasCH) attempts[key] = (attempts[key] ?: 0) + 1
             if (c.hasCH && c.serverHello) working[key] = (working[key] ?: 0) + 1
@@ -380,6 +395,11 @@ object Diagnose {
             agg[1] += c.retr
         }
         for ((k, v) in retrAgg) {
+            val target = targetByKey[k]
+            currentTargetIp = target?.first.orEmpty()
+            currentTargetPort = target?.second ?: 0
+            currentTargetProto = "TCP"
+            currentTargetHost = ipName[currentTargetIp].orEmpty()
             if (v[0] >= 20 && v[1] * 100.0 / v[0] >= 5.0) {
                 val pct = f1(v[1] * 100.0 / v[0])
                 add(2, "TCP_RETRANSMISSIONS", k, t0,
@@ -389,6 +409,14 @@ object Diagnose {
                     "جایی روی مسیر تا ${k}")
             }
         }
+
+        // ICMP errors do not yet decode the quoted inner IP/TCP/UDP header.
+        // Clear the previous flow context so an ICMP row cannot inherit
+        // an unrelated TCP/TLS destination and become incorrectly clickable.
+        currentTargetIp = ""
+        currentTargetPort = 0
+        currentTargetProto = ""
+        currentTargetHost = ""
 
         // ---- ICMP ----
         for (p in pk) {
@@ -410,6 +438,10 @@ object Diagnose {
         // ---- UDP flows ----
         for (a in Pcap.flows(pk, local)) {
             if (a.proto != 17 || a.sent < 5) continue
+            currentTargetIp = a.ip
+            currentTargetPort = a.port
+            currentTargetProto = "UDP"
+            currentTargetHost = ipName[a.ip].orEmpty()
             val key = "${a.ip}:${a.port}"
             val nm = ipName[a.ip]?.let { "$it ($key)" } ?: key
             if (a.recv == 0) {
@@ -468,6 +500,10 @@ object Diagnose {
                     (if (f.where.isNotEmpty()) "\nWhere: ${f.where}" else "") +
                     (if (adv.isNotEmpty()) "\nCheck: $adv" else "") +
                     "\nfirst at ${rel(f.t)}   $attEn",
+                tgtIp = f.tgtIp,
+                tgtPort = f.tgtPort,
+                proto = f.proto,
+                tgtHost = f.tgtHost,
                 detailFa = f.fa +
                     (if (f.faWhere.isNotEmpty()) "\nمحل مشکل: ${f.faWhere}" else "") +
                     (if (advFa.isNotEmpty()) "\nبررسی: ${advFa}" else "") +
