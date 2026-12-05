@@ -1,3 +1,4 @@
+
 package com.netprobe.gametest
 
 import android.app.Activity
@@ -225,16 +226,34 @@ class MainActivity : Activity() {
     }
 
     private fun useTarget(r: Row) {
-        if (r.proto == "UDP") {
-            etUdpIp.setText(r.tgtIp)
-            etUdpPort.setText(r.tgtPort.toString())
-            etUdpPayload.setText(r.payloadHex)
-        } else {
-            etTcpHost.setText(r.tgtIp)
-            etTcpPort.setText(r.tgtPort.toString())
+        when (r.proto.uppercase(Locale.ROOT)) {
+            "UDP" -> {
+                etUdpIp.setText(r.tgtIp)
+                etUdpPort.setText(r.tgtPort.toString())
+                if (r.payloadHex.isNotEmpty()) etUdpPayload.setText(r.payloadHex)
+                scroll.smoothScrollTo(0, 0)
+                toast(if (fa) "مقصد در کارت تست UDP بارگذاری شد" else "Target loaded into UDP test")
+                return
+            }
+            "TLS", "SNI" -> {
+                etSniDomain.setText(r.tgtHost.ifBlank { r.tgtIp })
+                etSniIp.setText(r.tgtIp)
+                etSniPort.setText(r.tgtPort.toString())
+                scroll.smoothScrollTo(0, 0)
+                toast(if (fa) "دامنه و مقصد در کارت SNI بارگذاری شد" else "Target loaded into SNI test")
+                return
+            }
+            "TCP" -> {
+                etTcpHost.setText(r.tgtIp)
+                etTcpPort.setText(r.tgtPort.toString())
+            }
+            else -> {
+                toast(if (fa) "نوع تست برای این ردیف مشخص نیست" else "No manual test is mapped to this row")
+                return
+            }
         }
         scroll.smoothScrollTo(0, 0)
-        toast(if (fa) "در کارت تست ${r.proto} بارگذاری شد" else "Loaded into the ${r.proto} test card")
+        toast(if (fa) "مقصد در کارت تست TCP بارگذاری شد" else "Target loaded into TCP test")
     }
 
     private fun post(run: Run, r: Row) {
